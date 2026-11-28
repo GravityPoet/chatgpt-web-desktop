@@ -268,14 +268,20 @@ export default function App() {
   useEffect(() => {
     if (!selected) {
       setPlan(null);
+      setPlanLoading(false);
       return;
     }
     if (selected.trashed) {
       setPlan(null);
+      setPlanLoading(false);
       return;
     }
 
     let cancelled = false;
+    // Do not show the previous account's launch plan while the newly selected
+    // account is being resolved. A stale proxy/region/argv summary can make a
+    // safe launch look like it belongs to the current selection.
+    setPlan(null);
     setPlanLoading(true);
     setError("");
     call<LaunchPlan>("launch_dry_run", { name: selected.name })
@@ -872,13 +878,16 @@ export default function App() {
           title="左右拖动调整账号列表宽度，双击恢复默认"
         />
 
-        <section className="detail">
+        <section className="detail" aria-busy={planLoading}>
           {selected ? (
             <>
               <header className="detailHeader">
                 <div className="titleBlock">
                   <span className="eyebrow">隔离身份</span>
                   <h1 title={selected.name}>{middleTruncate(selected.name, 44)}</h1>
+                  <span className="planStatus" role="status" aria-live="polite">
+                    {planLoading ? "正在解析启动环境…" : plan ? "启动计划已就绪" : "启动环境尚未解析"}
+                  </span>
                 </div>
                 {selected.trashed ? (
                   <button className="launchButton" disabled={busy} onClick={() => void restoreAccount(selected)}>
@@ -1623,8 +1632,8 @@ async function mockInvoke<T>(command: string, args?: Record<string, unknown>): P
 function mockAccounts(): Account[] {
   return [
     {
-      name: "demo-alpha@example.test",
-      profile_path: "/Users/example/Library/Application Support/NoTrace Browser/Accounts/demo-alpha@example.test",
+      name: "demo-alpha",
+      profile_path: "/fixture/NoTrace Browser/Accounts/demo-alpha",
       created_at: 1_700_000_001_000_000,
       archived: false,
       trashed: false,
@@ -1637,7 +1646,7 @@ function mockAccounts(): Account[] {
     },
     {
       name: "demo-beta",
-      profile_path: "/Users/example/Library/Application Support/NoTrace Browser/Accounts/demo-beta",
+      profile_path: "/fixture/NoTrace Browser/Accounts/demo-beta",
       created_at: 1_700_000_002_000_000,
       archived: false,
       trashed: false,
@@ -1650,7 +1659,7 @@ function mockAccounts(): Account[] {
     },
     {
       name: "demo-gamma",
-      profile_path: "/Users/example/Library/Application Support/NoTrace Browser/Accounts/demo-gamma",
+      profile_path: "/fixture/NoTrace Browser/Accounts/demo-gamma",
       created_at: 1_700_000_003_000_000,
       archived: true,
       trashed: false,
@@ -1663,7 +1672,7 @@ function mockAccounts(): Account[] {
     },
     {
       name: "old-lab",
-      profile_path: "/Users/example/Library/Application Support/NoTrace Browser/Accounts/old-lab",
+      profile_path: "/fixture/NoTrace Browser/Accounts/old-lab",
       created_at: 1_700_000_004_000_000,
       archived: false,
       trashed: true,
@@ -1685,20 +1694,20 @@ function mockLaunchPlan(account: Account, full: boolean): LaunchPlan {
     extension_runtime_path: `${account.profile_path}/.cloak-companion`,
     load_extension_paths: [
       `${account.profile_path}/.cloak-companion`,
-      "/Users/example/Library/Application Support/NoTrace Browser/Default Extensions/Chromium Web Store 插件",
-      "/Users/example/Library/Application Support/NoTrace Browser/Default Extensions/get-cookies.txt-locally_v0.7.2_chrome",
+      "fixture/NoTrace Browser/Default Extensions/Chromium Web Store 插件",
+      "fixture/NoTrace Browser/Default Extensions/get-cookies.txt-locally_v0.7.2_chrome",
       `${account.profile_path}/.cloak-extra-extensions/Cookies.crx`,
     ],
     extra_extension_paths: [
-      "/Users/example/Library/Application Support/NoTrace Browser/Default Extensions/Chromium Web Store 插件",
-      "/Users/example/Library/Application Support/NoTrace Browser/Default Extensions/get-cookies.txt-locally_v0.7.2_chrome",
+      "fixture/NoTrace Browser/Default Extensions/Chromium Web Store 插件",
+      "fixture/NoTrace Browser/Default Extensions/get-cookies.txt-locally_v0.7.2_chrome",
       `${account.profile_path}/.cloak-extra-extensions/Cookies.crx`,
     ],
     selftest_extension_paths: [
-      "/Users/example/Library/Application Support/NoTrace Browser/Default Extensions/get-cookies.txt-locally_v0.7.2_chrome",
+      "fixture/NoTrace Browser/Default Extensions/get-cookies.txt-locally_v0.7.2_chrome",
       `${account.profile_path}/.cloak-extra-extensions/Cookies.crx`,
     ],
-    browser_binary: "/Users/example/.cloakbrowser/current/Chromium.app/Contents/MacOS/Chromium",
+    browser_binary: "fixture/.cloakbrowser/current/Chromium.app/Contents/MacOS/Chromium",
     proxy: {
       mode: account.has_proxy ? "relay" : "none",
       display: account.proxy_display,

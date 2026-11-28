@@ -71,13 +71,13 @@ fn start_blob_download(
         .open(&output_path)
         .map_err(|error| format!("failed to create download file: {error}"))?;
 
-    let session_id = uuid::Uuid::new_v4().to_string();
+    let download_id = uuid::Uuid::new_v4().to_string();
     let mut sessions = sessions
         .0
         .lock()
         .map_err(|_| "download session lock is poisoned".to_string())?;
     sessions.insert(
-        session_id.clone(),
+        download_id.clone(),
         BlobDownloadSession {
             path: output_path,
             expected_size,
@@ -85,7 +85,7 @@ fn start_blob_download(
         },
     );
 
-    Ok(session_id)
+    Ok(download_id)
 }
 
 #[tauri::command]
@@ -462,23 +462,23 @@ struct CookieIdentity {
 }
 
 impl CookieIdentity {
-    fn imported(cookie: &cookies::ExportedCookie) -> Self {
+    fn imported(browser_cookie: &cookies::ExportedCookie) -> Self {
         Self {
-            domain: normalize_cookie_domain(&cookie.domain),
-            name: cookie.name.trim().to_string(),
-            path: if cookie.path.is_empty() {
+            domain: normalize_cookie_domain(&browser_cookie.domain),
+            name: browser_cookie.name.trim().to_string(),
+            path: if browser_cookie.path.is_empty() {
                 "/".to_string()
             } else {
-                cookie.path.clone()
+                browser_cookie.path.clone()
             },
         }
     }
 
-    fn stored(cookie: &tauri::webview::cookie::Cookie<'_>) -> Self {
+    fn stored(browser_cookie: &tauri::webview::cookie::Cookie<'_>) -> Self {
         Self {
-            domain: normalize_cookie_domain(cookie.domain().unwrap_or("")),
-            name: cookie.name().to_string(),
-            path: cookie.path().unwrap_or("/").to_string(),
+            domain: normalize_cookie_domain(browser_cookie.domain().unwrap_or("")),
+            name: browser_cookie.name().to_string(),
+            path: browser_cookie.path().unwrap_or("/").to_string(),
         }
     }
 }
@@ -498,29 +498,29 @@ fn cookie_same_site(value: Option<&str>) -> Option<tauri::webview::cookie::SameS
 
 fn set_imported_cookie(
     window: &WebviewWindow<Wry>,
-    cookie: &cookies::ExportedCookie,
+    browser_cookie: &cookies::ExportedCookie,
 ) -> Result<(), String> {
-    let domain = cookie.domain.trim();
-    let name = cookie.name.trim();
-    let path = if cookie.path.is_empty() {
+    let domain = browser_cookie.domain.trim();
+    let name = browser_cookie.name.trim();
+    let path = if browser_cookie.path.is_empty() {
         "/"
     } else {
-        &cookie.path
+        &browser_cookie.path
     };
     let mut builder = build_webview_cookie(
         name,
-        cookie.value.as_str(),
+        browser_cookie.value.as_str(),
         domain,
         path,
-        cookie.secure.unwrap_or(false),
-        cookie.http_only.unwrap_or(false),
-        cookie.host_only.unwrap_or(false),
+        browser_cookie.secure.unwrap_or(false),
+        browser_cookie.http_only.unwrap_or(false),
+        browser_cookie.host_only.unwrap_or(false),
     );
-    if let Some(same_site) = cookie_same_site(cookie.same_site.as_deref()) {
+    if let Some(same_site) = cookie_same_site(browser_cookie.same_site.as_deref()) {
         builder = builder.same_site(same_site);
     }
-    if cookie.session != Some(true) {
-        if let Some(exp) = cookie.expiration_date {
+    if browser_cookie.session != Some(true) {
+        if let Some(exp) = browser_cookie.expiration_date {
             use tauri::webview::cookie::time;
             if let Ok(dt) = time::OffsetDateTime::from_unix_timestamp(exp as i64) {
                 builder = builder.expires(dt);
@@ -529,7 +529,7 @@ fn set_imported_cookie(
     }
     window
         .set_cookie(builder.build())
-        .map_err(|error| format!("设置 cookie「{}」失败：{error}", cookie.name))
+        .map_err(|error| format!("设置 cookie「{}」失败：{error}", browser_cookie.name))
 }
 
 fn cookie_domain_is_chatgpt_related(domain: &str) -> bool {
@@ -548,8 +548,8 @@ fn cookie_domain_is_chatgpt_related(domain: &str) -> bool {
         || domain.ends_with(".login.openai.com")
 }
 
-fn stored_cookie_is_chatgpt_related(cookie: &tauri::webview::cookie::Cookie<'_>) -> bool {
-    cookie
+fn stored_cookie_is_chatgpt_related(browser_cookie: &tauri::webview::cookie::Cookie<'_>) -> bool {
+    browser_cookie
         .domain()
         .map(cookie_domain_is_chatgpt_related)
         .unwrap_or(false)
@@ -567,18 +567,19 @@ fn approximate_chatgpt_cookie_header_bytes(
 
 fn delete_stored_cookie(
     window: &WebviewWindow<Wry>,
-    cookie: &tauri::webview::cookie::Cookie<'_>,
+    browser_cookie: &tauri::webview::cookie::Cookie<'_>,
 ) -> Result<(), String> {
-    let mut builder = tauri::webview::cookie::Cookie::build((cookie.name().to_string(), ""));
-    if let Some(path) = cookie.path() {
+    use tauri::webview::cookie::Cookie as WebCookie;
+    let mut builder = WebCookie::build((browser_cookie.name().to_string(), ""));
+    if let Some(path) = browser_cookie.path() {
         builder = builder.path(path.to_string());
     }
-    if let Some(domain) = cookie.domain() {
+    if let Some(domain) = browser_cookie.domain() {
         builder = builder.domain(domain.to_string());
     }
     window
         .delete_cookie(builder.build())
-        .map_err(|error| format!("删除 cookie「{}」失败：{error}", cookie.name()))
+        .map_err(|error| format!("删除 cookie「{}」失败：{error}", browser_cookie.name()))
 }
 
 pub(crate) fn prune_oversized_chatgpt_cookies(window: &WebviewWindow<Wry>) -> Result<usize, String> {
@@ -1203,6 +1204,18 @@ fn handle_menu_event(app: &AppHandle<Wry>, event: tauri::menu::MenuEvent) {
                 show_menu_error("Profile JSON 版本不支持。");
                 return;
             }
+            if doc.source_profile_id != profile::DEFAULT_PROFILE_ID
+                && uuid::Uuid::parse_str(&doc.source_profile_id).is_err()
+            {
+                show_menu_error("Profile JSON 来源空间 ID 无效。");
+                return;
+            }
+            if let Some(ref fingerprint) = doc.fingerprint {
+                if !fingerprint.is_valid_for_import() {
+                    show_menu_error("Profile JSON 指纹配置无效或超出范围。");
+                    return;
+                }
+            }
             let profile_store = app.state::<ProfileStore>();
             let name = if doc.name.trim().is_empty() {
                 "导入空间".to_string()
@@ -1217,7 +1230,7 @@ fn handle_menu_event(app: &AppHandle<Wry>, event: tauri::menu::MenuEvent) {
                 }
             };
             if let Some(ref homepage) = doc.homepage {
-                if homepage.starts_with("https://") {
+                if !homepage.trim().is_empty() {
                     if let Err(error) = profile_store.set_homepage(&profile.id, homepage) {
                         show_menu_error(format!("导入首页失败：{error}"));
                         let _ = profile_store.delete_profile(&profile.id);
@@ -1227,9 +1240,15 @@ fn handle_menu_event(app: &AppHandle<Wry>, event: tauri::menu::MenuEvent) {
             }
             let mut meta = profile_store.get_meta(&profile.id);
             if let Some(fp) = doc.fingerprint {
-                meta.fingerprint = Some(fp);
-                meta.fingerprint_disabled = false;
-            } else if doc.fingerprint_disabled == Some(true) {
+                if doc.fingerprint_disabled == Some(true) {
+                    meta.fingerprint = None;
+                    meta.fingerprint_disabled = true;
+                } else {
+                    meta.fingerprint = Some(fp);
+                    meta.fingerprint_disabled = false;
+                }
+            } else {
+                meta.fingerprint = None;
                 meta.fingerprint_disabled = true;
             }
             meta.enhanced_privacy = doc.enhanced_privacy_enabled;
@@ -1433,16 +1452,17 @@ fn build_webview_cookie<'a>(
     http_only: bool,
     host_only: bool,
 ) -> tauri::webview::cookie::CookieBuilder<'a> {
-    let mut cookie = tauri::webview::cookie::Cookie::build((name, value))
+    use tauri::webview::cookie::Cookie as WebCookie;
+    let mut cookie_builder = WebCookie::build((name, value))
         .path(path)
         .secure(secure)
         .http_only(http_only);
 
     if !host_only {
-        cookie = cookie.domain(domain);
+        cookie_builder = cookie_builder.domain(domain);
     }
 
-    cookie
+    cookie_builder
 }
 
 // --- Main entry point ---

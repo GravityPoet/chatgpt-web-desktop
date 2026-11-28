@@ -2597,8 +2597,16 @@ let popoverChromeFixScript = #"""
       const previous = parseFloat(el.style.getPropertyValue(property)) || 0;
       el.style.setProperty(property,(previous+delta)+'px');
     };
+    const targetTop = Math.max(minY,Math.min(top,maxY-r.height));
     adjust('--swift-popover-x',(left-r.left)/scaleX);
-    adjust('--swift-popover-y',(Math.max(minY,Math.min(top,maxY-r.height))-r.top)/scaleY);
+    adjust('--swift-popover-y',(targetTop-r.top)/scaleY);
+    // WebKit can retain the native popover shell's fractional border metrics after
+    // the first CSS-variable write. Correct from the rendered rect once more so the
+    // action row stays vertically centered on the selection instead of drifting by
+    // a platform-dependent subpixel amount.
+    const placed = el.getBoundingClientRect();
+    adjust('--swift-popover-x',(left-placed.left)/scaleX);
+    adjust('--swift-popover-y',(targetTop-placed.top)/scaleY);
     positioned.add(el);
   };
   const reposition = () => {

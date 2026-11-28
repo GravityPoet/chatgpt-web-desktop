@@ -33,6 +33,52 @@ pub struct FingerprintProfile {
     pub timezone: Option<String>,
 }
 
+impl FingerprintProfile {
+    /// Imported profile metadata crosses a user-controlled JSON boundary. Keep
+    /// the same bounded shape as the Swift profile importer so a malformed
+    /// document cannot create oversized scripts or invalid WebKit values.
+    pub fn is_valid_for_import(&self) -> bool {
+        fn valid_text(value: &str, maximum_length: usize) -> bool {
+            !value.is_empty()
+                && value.chars().count() <= maximum_length
+                && !value.chars().any(char::is_control)
+        }
+
+        if !valid_text(&self.preset_id, 128)
+            || !valid_text(&self.display_name, 256)
+            || (!self.engine.is_empty() && !valid_text(&self.engine, 64))
+            || !valid_text(&self.user_agent, 1024)
+            || !valid_text(&self.platform, 128)
+            || !(1..=8).contains(&self.accept_languages.len())
+            || !self.accept_languages.iter().all(|value| valid_text(value, 32))
+            || !(1..=128).contains(&self.hardware_concurrency)
+            || !(1..=256).contains(&self.device_memory)
+            || !(320..=16_384).contains(&self.screen_width)
+            || !(240..=16_384).contains(&self.screen_height)
+            || !(1..=64).contains(&self.color_depth)
+            || !self.device_pixel_ratio.is_finite()
+            || !(0.25..=8.0).contains(&self.device_pixel_ratio)
+            || !(0..=32).contains(&self.max_touch_points)
+        {
+            return false;
+        }
+
+        self.timezone
+            .as_deref()
+            .map(|timezone| {
+                valid_text(timezone, 64)
+                    && (timezone == "UTC"
+                        || timezone == "GMT"
+                        || (timezone.contains('/')
+                            && timezone.chars().all(|character| {
+                                character.is_ascii_alphanumeric()
+                                    || matches!(character, '/' | '_' | '-' | '+')
+                            })))
+            })
+            .unwrap_or(true)
+    }
+}
+
 pub const OFF_PRESET_ID: &str = "off";
 pub const DEFAULT_ACCEPT_LANGUAGES: &[&str] = &["zh-CN", "en-US"];
 
@@ -887,6 +933,28 @@ mod tests {
         let script = fingerprint_script(&fp);
         assert!(script.contains("__wkFingerprint"));
         assert!(script.contains("userAgent"));
+    }
+
+    #[test]
+    fn imported_fingerprint_validation_accepts_built_in_shape() {
+        assert!(platform_presets()
+            .into_iter()
+            .all(|fingerprint| fingerprint.is_valid_for_import()));
+    }
+
+    #[test]
+    fn imported_fingerprint_validation_rejects_oversized_or_invalid_values() {
+        let mut fingerprint = random_fingerprint();
+        fingerprint.display_name = "x".repeat(257);
+        assert!(!fingerprint.is_valid_for_import());
+
+        let mut fingerprint = random_fingerprint();
+        fingerprint.device_pixel_ratio = f64::NAN;
+        assert!(!fingerprint.is_valid_for_import());
+
+        let mut fingerprint = random_fingerprint();
+        fingerprint.timezone = Some("NotATimezone".to_string());
+        assert!(!fingerprint.is_valid_for_import());
     }
 
     #[test]

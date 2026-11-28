@@ -599,6 +599,19 @@ summary:focus-visible {
   gap: 3px;
 }
 
+.planStatus {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.2;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.detail[aria-busy="true"] .planStatus {
+  color: var(--accent);
+}
+
 .eyebrow {
   color: var(--accent);
   font-size: 11px;

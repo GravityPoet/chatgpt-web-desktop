@@ -183,10 +183,7 @@ impl ProfileStore {
 
     /// Create a new profile. Returns the created profile.
     pub fn create_profile(&self, name: &str) -> Result<WebProfile, String> {
-        let name = name.trim().to_string();
-        if name.is_empty() {
-            return Err("profile name cannot be empty".to_string());
-        }
+        let name = normalize_profile_name(name)?;
 
         let mut m = self.inner.lock().unwrap();
 
@@ -226,10 +223,7 @@ impl ProfileStore {
 
     /// Rename a profile.
     pub fn rename_profile(&self, id: &str, new_name: &str) -> Result<(), String> {
-        let new_name = new_name.trim().to_string();
-        if new_name.is_empty() {
-            return Err("profile name cannot be empty".to_string());
-        }
+        let new_name = normalize_profile_name(new_name)?;
 
         let mut m = self.inner.lock().unwrap();
         let lower = new_name.to_lowercase();
@@ -352,11 +346,13 @@ impl ProfileStore {
         let name = if new_name.trim().is_empty() {
             self.unique_name(&format!("{source_name} 副本"))
         } else {
-            let trimmed = new_name.trim().to_string();
-            // Check uniqueness
-            let m = self.inner.lock().unwrap();
-            let lower = trimmed.to_lowercase();
-            if m.profiles.iter().any(|p| p.name.to_lowercase() == lower) {
+            let trimmed = normalize_profile_name(new_name)?;
+            let name_exists = {
+                let m = self.inner.lock().unwrap();
+                let lower = trimmed.to_lowercase();
+                m.profiles.iter().any(|p| p.name.to_lowercase() == lower)
+            };
+            if name_exists {
                 self.unique_name(&trimmed)
             } else {
                 trimmed
@@ -380,18 +376,24 @@ impl ProfileStore {
     /// Generate a unique profile name by appending a number suffix.
     fn unique_name(&self, base: &str) -> String {
         let m = self.inner.lock().unwrap();
+        let base: String = base.chars().take(256).collect();
         let lower_base = base.to_lowercase();
         if !m.profiles.iter().any(|p| p.name.to_lowercase() == lower_base) {
-            return base.to_string();
+            return base;
         }
         for i in 2..1000 {
-            let candidate = format!("{base} {i}");
+            let suffix = format!(" {i}");
+            let available = 256usize.saturating_sub(suffix.chars().count());
+            let prefix: String = base.chars().take(available).collect();
+            let candidate = format!("{prefix}{suffix}");
             let lower = candidate.to_lowercase();
             if !m.profiles.iter().any(|p| p.name.to_lowercase() == lower) {
                 return candidate;
             }
         }
-        format!("{base} {}", now_secs())
+        let suffix = format!(" {}", now_secs());
+        let available = 256usize.saturating_sub(suffix.chars().count());
+        format!("{}{}", base.chars().take(available).collect::<String>(), suffix)
     }
 
     // --- private helpers ---
@@ -475,6 +477,20 @@ impl ProfileStore {
     }
 }
 
+fn normalize_profile_name(value: &str) -> Result<String, String> {
+    let name = value.trim().to_string();
+    if name.is_empty() {
+        return Err("profile name cannot be empty".to_string());
+    }
+    if name.chars().count() > 256 {
+        return Err("profile name is too long (maximum 256 characters)".to_string());
+    }
+    if name.chars().any(char::is_control) {
+        return Err("profile name contains invalid control characters".to_string());
+    }
+    Ok(name)
+}
+
 fn now_secs() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -547,6 +563,21 @@ mod tests {
         store.create_profile("Test").unwrap();
         let err = store.create_profile("test").unwrap_err();
         assert!(err.contains("already exists"));
+    }
+
+    #[test]
+    fn clone_profile_generates_unique_name_without_reentrant_lock() {
+        let (store, _dir) = make_store();
+        store.create_profile("Work").unwrap();
+        let (clone, _) = store.clone_profile(DEFAULT_PROFILE_ID, "Work").unwrap();
+        assert_eq!(clone.name, "Work 2");
+    }
+
+    #[test]
+    fn reject_invalid_profile_names() {
+        let (store, _dir) = make_store();
+        assert!(store.create_profile("line\nfeed").is_err());
+        assert!(store.create_profile(&"x".repeat(257)).is_err());
     }
 
     #[test]
