@@ -50,6 +50,16 @@ fi
 /usr/bin/touch "$INSTALL_APP"
 if [[ -x "$LSREG" ]]; then
   "$LSREG" -f "$INSTALL_APP" >/dev/null 2>&1 || true
+  if [[ "$BUILT_APP" != "$INSTALL_APP" ]]; then
+    # The generated bundle is staging output, not a second installed product.
+    # Unregister it before removing it so LaunchServices cannot retain a
+    # duplicate local.cloak.picker candidate beside the canonical app.
+    "$LSREG" -u "$BUILT_APP" >/dev/null 2>&1 || true
+  fi
+fi
+
+if [[ "$BUILT_APP" != "$INSTALL_APP" ]]; then
+  /bin/rm -rf "$BUILT_APP"
 fi
 
 # Record which cloak-core source this build embeds so check-picker-fresh.sh can later
