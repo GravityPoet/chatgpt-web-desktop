@@ -31,6 +31,8 @@ pub struct WebProfile {
     pub id: String,
     pub name: String,
     pub created_at: u64,
+    #[serde(default)]
+    pub trashed: bool,
 }
 
 /// Per-profile metadata stored in `meta.json`.
@@ -82,18 +84,28 @@ impl ProfileStore {
         let manifest = if manifest_path.exists() {
             let data = fs::read_to_string(&manifest_path)
                 .map_err(|e| format!("failed to read profiles.json: {e}"))?;
-            let mut m: ProfilesManifest =
-                serde_json::from_str(&data).unwrap_or_else(|_| Self::default_manifest());
+            let mut m: ProfilesManifest = serde_json::from_str(&data)
+                .map_err(|_| "账号空间清单不可读，已保留原文件。请恢复有效的 profiles.json。".to_string())?;
             // Ensure default profile always exists
-            if !m.profiles.iter().any(|p| p.id == DEFAULT_PROFILE_ID) {
+            if let Some(default) = m.profiles.iter_mut().find(|p| p.id == DEFAULT_PROFILE_ID) {
+                default.trashed = false;
+            } else {
                 m.profiles.insert(0, Self::default_profile());
             }
-            // Ensure current_profile_id points to a valid profile
-            if !m.profiles.iter().any(|p| p.id == m.current_profile_id) {
+            // Ensure current_profile_id points to an active profile.
+            if !m
+                .profiles
+                .iter()
+                .any(|p| p.id == m.current_profile_id && !p.trashed)
+            {
                 m.current_profile_id = DEFAULT_PROFILE_ID.to_string();
             }
             if let Some(default_id) = m.default_profile_id.clone() {
-                if m.profiles.iter().any(|p| p.id == default_id) {
+                if m
+                    .profiles
+                    .iter()
+                    .any(|p| p.id == default_id && !p.trashed)
+                {
                     m.current_profile_id = default_id;
                 } else {
                     m.default_profile_id = None;
@@ -118,10 +130,16 @@ impl ProfileStore {
         })
     }
 
-    /// List all profiles.
+    /// Only active profiles can appear in the switcher.
     pub fn list_profiles(&self) -> Vec<WebProfile> {
         let m = self.inner.lock().unwrap();
-        m.profiles.clone()
+        m.profiles.iter().filter(|profile| !profile.trashed).cloned().collect()
+    }
+
+    /// List profiles in the recoverable trash.
+    pub fn list_trashed_profiles(&self) -> Vec<WebProfile> {
+        let m = self.inner.lock().unwrap();
+        m.profiles.iter().filter(|profile| profile.trashed).cloned().collect()
     }
 
     /// Get the current profile.
@@ -130,7 +148,7 @@ impl ProfileStore {
         let id = &m.current_profile_id;
         m.profiles
             .iter()
-            .find(|p| &p.id == id)
+            .find(|p| &p.id == id && !p.trashed)
             .cloned()
             .unwrap_or_else(|| Self::default_profile())
     }
@@ -146,7 +164,7 @@ impl ProfileStore {
         let m = self.inner.lock().unwrap();
         m.default_profile_id
             .as_ref()
-            .filter(|id| m.profiles.iter().any(|p| &p.id == *id))
+            .filter(|id| m.profiles.iter().any(|p| &p.id == *id && !p.trashed))
             .cloned()
             .unwrap_or_else(|| DEFAULT_PROFILE_ID.to_string())
     }
@@ -157,7 +175,7 @@ impl ProfileStore {
         let idx = m
             .profiles
             .iter()
-            .position(|p| p.id == id)
+            .position(|p| p.id == id && !p.trashed)
             .ok_or_else(|| format!("profile '{id}' not found"))?;
         let profile = m.profiles.remove(idx);
         m.profiles.insert(0, profile.clone());
@@ -173,7 +191,7 @@ impl ProfileStore {
         let profile = m
             .profiles
             .iter()
-            .find(|p| p.id == id)
+            .find(|p| p.id == id && !p.trashed)
             .cloned()
             .ok_or_else(|| format!("profile '{id}' not found"))?;
         m.current_profile_id = id.to_string();
@@ -183,13 +201,20 @@ impl ProfileStore {
 
     /// Create a new profile. Returns the created profile.
     pub fn create_profile(&self, name: &str) -> Result<WebProfile, String> {
+        self.create_profile_with_meta(name, &ProfileMeta::default())
+    }
+
+    pub fn create_profile_with_meta(&self, name: &str, meta: &ProfileMeta) -> Result<WebProfile, String> {
         let name = normalize_profile_name(name)?;
 
         let mut m = self.inner.lock().unwrap();
 
         // Check name uniqueness (case-insensitive)
         let lower = name.to_lowercase();
-        if m.profiles.iter().any(|p| p.name.to_lowercase() == lower) {
+        if let Some(existing) = m.profiles.iter().find(|p| p.name.to_lowercase() == lower) {
+            if existing.trashed {
+                return Err("同名空间在回收站中；可先恢复，或使用其他名称。".to_string());
+            }
             return Err(format!("profile '{name}' already exists"));
         }
 
@@ -198,6 +223,7 @@ impl ProfileStore {
             id: id.clone(),
             name,
             created_at: now_secs(),
+            trashed: false,
         };
 
         // Create profile directory
@@ -205,18 +231,14 @@ impl ProfileStore {
         fs::create_dir_all(profile_dir.join(WEBVIEW_DATA_DIR))
             .map_err(|e| format!("failed to create profile directory: {e}"))?;
 
-        // Write default meta.json with native WebKit/Safari fingerprinting.
-        let meta = ProfileMeta {
-            fingerprint: None,
-            fingerprint_disabled: true,
-            enhanced_privacy: false,
-            webrtc_enabled: false,
-            ..Default::default()
-        };
-        Self::write_meta(&profile_dir, &meta)?;
-
-        m.profiles.push(profile.clone());
-        Self::persist_manifest(&self.base_dir, &m)?;
+        Self::write_meta(&profile_dir, meta)?;
+        let mut next = m.clone();
+        next.profiles.push(profile.clone());
+        if let Err(error) = Self::persist_manifest(&self.base_dir, &next) {
+            let _ = fs::remove_dir_all(&profile_dir);
+            return Err(error);
+        }
+        *m = next;
 
         Ok(profile)
     }
@@ -234,41 +256,91 @@ impl ProfileStore {
         let profile = m
             .profiles
             .iter_mut()
-            .find(|p| p.id == id)
+            .find(|p| p.id == id && !p.trashed)
             .ok_or_else(|| format!("profile '{id}' not found"))?;
         profile.name = new_name;
         Self::persist_manifest(&self.base_dir, &m)?;
         Ok(())
     }
 
-    /// Delete a profile and its data directory. Cannot delete the default profile.
-    pub fn delete_profile(&self, id: &str) -> Result<(), String> {
+    /// Move a profile to the recoverable trash without touching its WebView data.
+    pub fn trash_profile(&self, id: &str) -> Result<WebProfile, String> {
         if id == DEFAULT_PROFILE_ID {
-            return Err("cannot delete the default profile".to_string());
+            return Err("cannot trash the default profile".to_string());
         }
 
         let mut m = self.inner.lock().unwrap();
-        let idx = m
+        let mut next = m.clone();
+        let idx = next
             .profiles
             .iter()
-            .position(|p| p.id == id)
+            .position(|p| p.id == id && !p.trashed)
             .ok_or_else(|| format!("profile '{id}' not found"))?;
-        m.profiles.remove(idx);
+        next.profiles[idx].trashed = true;
+        let profile = next.profiles[idx].clone();
 
-        // If we just deleted the current profile, fall back to default
-        if m.current_profile_id == id {
-            m.current_profile_id = DEFAULT_PROFILE_ID.to_string();
+        if next.current_profile_id == id {
+            next.current_profile_id = DEFAULT_PROFILE_ID.to_string();
         }
-        if m.default_profile_id.as_deref() == Some(id) {
-            m.default_profile_id = None;
+        if next.default_profile_id.as_deref() == Some(id) {
+            next.default_profile_id = None;
         }
+        Self::persist_manifest(&self.base_dir, &next)?;
+        *m = next;
+        Ok(profile)
+    }
 
-        Self::persist_manifest(&self.base_dir, &m)?;
+    /// Restore a profile from the recoverable trash.
+    pub fn restore_profile(&self, id: &str) -> Result<WebProfile, String> {
+        let mut m = self.inner.lock().unwrap();
+        let mut next = m.clone();
+        let index = next
+            .profiles
+            .iter()
+            .position(|profile| profile.id == id && profile.trashed)
+            .ok_or_else(|| format!("profile '{id}' is not in trash"))?;
+        let name = m.profiles[index].name.to_lowercase();
+        if m
+            .profiles
+            .iter()
+            .any(|profile| profile.id != id && !profile.trashed && profile.name.to_lowercase() == name)
+        {
+            return Err("cannot restore profile because its name is already in use".to_string());
+        }
+        let profile = &mut next.profiles[index];
+        profile.trashed = false;
+        let restored = profile.clone();
+        Self::persist_manifest(&self.base_dir, &next)?;
+        *m = next;
+        Ok(restored)
+    }
 
-        // Remove profile directory (best-effort)
+    /// Permanently delete a profile after it has been moved to the recoverable trash.
+    pub fn permanently_delete_profile(&self, id: &str) -> Result<(), String> {
+        if id == DEFAULT_PROFILE_ID {
+            return Err("cannot permanently delete the default profile".to_string());
+        }
+        let mut m = self.inner.lock().unwrap();
+        let index = m
+            .profiles
+            .iter()
+            .position(|profile| profile.id == id && profile.trashed)
+            .ok_or_else(|| format!("profile '{id}' is not in trash"))?;
         let profile_dir = self.base_dir.join(id);
-        let _ = fs::remove_dir_all(profile_dir);
-
+        let staging_dir = self
+            .base_dir
+            .join(format!(".{id}.permanent-delete-{}", Uuid::new_v4()));
+        fs::rename(&profile_dir, &staging_dir)
+            .map_err(|error| format!("failed to stage profile deletion: {error}"))?;
+        let mut next = m.clone();
+        next.profiles.remove(index);
+        if let Err(error) = Self::persist_manifest(&self.base_dir, &next) {
+            let _ = fs::rename(&staging_dir, &profile_dir);
+            return Err(error);
+        }
+        fs::remove_dir_all(&staging_dir)
+            .map_err(|error| format!("profile removed from manifest but cleanup failed: {error}"))?;
+        *m = next;
         Ok(())
     }
 
@@ -300,12 +372,17 @@ impl ProfileStore {
     /// Set the homepage for a profile.
     pub fn set_homepage(&self, profile_id: &str, url: &str) -> Result<(), String> {
         let mut meta = self.get_meta(profile_id);
+        meta.homepage = Self::validated_homepage(url)?;
+        self.set_meta(profile_id, &meta)
+    }
+
+    pub fn validated_homepage(url: &str) -> Result<Option<String>, String> {
         if url.is_empty() {
-            meta.homepage = None;
+            Ok(None)
         } else {
             // Validate URL: must be https, have a valid host, no control characters
             let parsed = tauri::Url::parse(url)
-                .map_err(|_| format!("invalid URL: {url}"))?;
+                .map_err(|_| "invalid URL".to_string())?;
             if parsed.scheme() != "https" {
                 return Err("only https:// URLs are supported".to_string());
             }
@@ -318,9 +395,8 @@ impl ProfileStore {
             if url.chars().any(|c| c.is_control()) {
                 return Err("URL contains invalid characters".to_string());
             }
-            meta.homepage = Some(url.to_string());
+            Ok(Some(parsed.to_string()))
         }
-        self.set_meta(profile_id, &meta)
     }
 
     /// Get the webview data directory for a profile.
@@ -333,15 +409,15 @@ impl ProfileStore {
     /// Fingerprint spoofing stays disabled for the clone unless the user enables it later.
     /// Returns (new_profile, source_meta) so caller can optionally copy cookies.
     pub fn clone_profile(&self, source_id: &str, new_name: &str) -> Result<(WebProfile, ProfileMeta), String> {
-        let source_meta = self.get_meta(source_id);
         let source_name = {
             let m = self.inner.lock().unwrap();
             m.profiles
                 .iter()
-                .find(|p| p.id == source_id)
+                .find(|p| p.id == source_id && !p.trashed)
                 .map(|p| p.name.clone())
-                .unwrap_or_else(|| "空间".to_string())
+                .ok_or_else(|| "源空间不在活跃列表中".to_string())?
         };
+        let source_meta = self.get_meta(source_id);
 
         let name = if new_name.trim().is_empty() {
             self.unique_name(&format!("{source_name} 副本"))
@@ -403,6 +479,7 @@ impl ProfileStore {
             id: DEFAULT_PROFILE_ID.to_string(),
             name: "默认".to_string(),
             created_at: 0,
+            trashed: false,
         }
     }
 
@@ -600,7 +677,7 @@ mod tests {
             .find(|pp| pp.id == DEFAULT_PROFILE_ID)
             .unwrap();
         assert_eq!(default_profile.name, "主空间");
-        assert!(store.delete_profile(DEFAULT_PROFILE_ID).is_err());
+        assert!(store.trash_profile(DEFAULT_PROFILE_ID).is_err());
     }
 
     #[test]
@@ -608,8 +685,9 @@ mod tests {
         let (store, _dir) = make_store();
         let p = store.create_profile("Temp").unwrap();
         store.switch_profile(&p.id).unwrap();
-        store.delete_profile(&p.id).unwrap();
+        store.trash_profile(&p.id).unwrap();
         assert_eq!(store.current_profile_id(), DEFAULT_PROFILE_ID);
+        assert_eq!(store.list_trashed_profiles()[0].id, p.id);
     }
 
     #[test]
@@ -618,15 +696,68 @@ mod tests {
         let first = store.create_profile("First").unwrap();
         let second = store.create_profile("Second").unwrap();
 
-        store.delete_profile(&first.id).unwrap();
+        store.trash_profile(&first.id).unwrap();
         let profiles = store.list_profiles();
         assert!(!profiles.iter().any(|profile| profile.id == first.id));
         assert!(profiles.iter().any(|profile| profile.id == second.id));
 
-        store.delete_profile(&second.id).unwrap();
+        store.trash_profile(&second.id).unwrap();
         let profiles = store.list_profiles();
         assert_eq!(profiles.len(), 1);
         assert_eq!(profiles[0].id, DEFAULT_PROFILE_ID);
+    }
+
+    #[test]
+    fn trash_restore_keeps_the_same_store_after_restart() {
+        let (store, dir) = make_store();
+        let profile = store.create_profile("Recoverable").unwrap();
+        let other = store.create_profile("Other").unwrap();
+        let marker = store.webview_data_dir(&profile.id).join("fixture.txt");
+        let other_marker = store.webview_data_dir(&other.id).join("fixture.txt");
+        fs::write(&marker, b"first").unwrap();
+        fs::write(&other_marker, b"second").unwrap();
+        store.set_homepage(&profile.id, "https://example.com/recovery").unwrap();
+        store.set_default_profile(&profile.id).unwrap();
+        store.trash_profile(&profile.id).unwrap();
+        drop(store);
+
+        let reopened = ProfileStore::new(dir.path()).unwrap();
+        assert_eq!(reopened.current_profile_id(), DEFAULT_PROFILE_ID);
+        assert_eq!(reopened.default_profile_id(), DEFAULT_PROFILE_ID);
+        assert_eq!(reopened.list_trashed_profiles()[0].id, profile.id);
+        assert!(reopened.switch_profile(&profile.id).is_err());
+        assert!(reopened.set_default_profile(&profile.id).is_err());
+        assert!(reopened.create_profile("recoverable").is_err());
+        assert_eq!(reopened.restore_profile(&profile.id).unwrap().id, profile.id);
+        assert!(reopened.restore_profile(&profile.id).is_err());
+        assert!(reopened.list_trashed_profiles().is_empty());
+        assert_eq!(reopened.current_profile_id(), DEFAULT_PROFILE_ID);
+        assert_eq!(reopened.switch_profile(&profile.id).unwrap().id, profile.id);
+        assert_eq!(reopened.homepage_url(&profile.id), "https://example.com/recovery");
+        assert_eq!(fs::read(marker).unwrap(), b"first");
+        assert_eq!(fs::read(other_marker).unwrap(), b"second");
+
+        reopened.trash_profile(&profile.id).unwrap();
+        reopened.permanently_delete_profile(&profile.id).unwrap();
+        assert!(!dir.path().join(PROFILES_DIR).join(&profile.id).exists());
+    }
+
+    #[test]
+    fn malformed_manifest_is_rejected_without_replacing_it() {
+        let (store, dir) = make_store();
+        let profile = store.create_profile("Fixture").unwrap();
+        store.set_default_profile(&profile.id).unwrap();
+        let manifest = dir.path().join(PROFILES_DIR).join(PROFILES_JSON);
+        fs::write(&manifest, b"not-json").unwrap();
+        let reopened = ProfileStore::new(dir.path());
+        assert!(reopened.is_err());
+    }
+
+    #[test]
+    fn legacy_profiles_without_trash_field_remain_active() {
+        let data = r#"{"profiles":[{"id":"default","name":"默认","created_at":0}],"current_profile_id":"default"}"#;
+        let old: ProfilesManifest = serde_json::from_str(data).unwrap();
+        assert!(!old.profiles[0].trashed);
     }
 
     #[test]
@@ -645,7 +776,7 @@ mod tests {
         let reopened = ProfileStore::new(dir.path()).unwrap();
         assert_eq!(reopened.current_profile_id(), second.id);
         assert_eq!(reopened.list_profiles()[0].id, second.id);
-        assert!(reopened.delete_profile(&first.id).is_ok());
+        assert!(reopened.trash_profile(&first.id).is_ok());
     }
 
     #[test]

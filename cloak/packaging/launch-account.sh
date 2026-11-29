@@ -94,11 +94,11 @@ falsy() {
 
 companion_page_spoof_enabled() {
   if [[ -n "${CLOAK_COMPANION_PAGE_SPOOF+x}" ]]; then
-    ! falsy "$CLOAK_COMPANION_PAGE_SPOOF"
+    if falsy "$CLOAK_COMPANION_PAGE_SPOOF"; then return 1; fi
     return
   fi
   if [[ -n "${CLOAK_JS_FINGERPRINT+x}" ]]; then
-    ! falsy "$CLOAK_JS_FINGERPRINT"
+    if falsy "$CLOAK_JS_FINGERPRINT"; then return 1; fi
     return
   fi
   return 0

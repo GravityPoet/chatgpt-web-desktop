@@ -80,7 +80,6 @@ type DialogState =
   | { kind: "region"; account: Account; value: string }
   | { kind: "group"; account: Account; value: string }
   | { kind: "delete"; account: Account }
-  | { kind: "permanentDelete"; account: Account }
   | { kind: "deleteGroup"; groupLabel: string; count: number };
 
 type GroupContextMenuState = {
@@ -146,6 +145,7 @@ export default function App() {
   const [busy, setBusy] = useState(false);
   const [planLoading, setPlanLoading] = useState(false);
   const [error, setError] = useState<string>("");
+  const [planError, setPlanError] = useState<string>("");
   const [dialogError, setDialogError] = useState<string>("");
   const [plan, setPlan] = useState<LaunchPlan | null>(null);
   const [dialog, setDialog] = useState<DialogState | null>(null);
@@ -155,6 +155,8 @@ export default function App() {
   const groupDragStartRef = useRef<{ label: string; x: number; y: number } | null>(null);
   const groupDragMovedRef = useRef(false);
   const workspaceRef = useRef<HTMLElement | null>(null);
+  const accountRowRefs = useRef(new Map<string, HTMLButtonElement>());
+  const previousFocusRef = useRef<HTMLElement | null>(null);
   const resizingPaneRef = useRef(false);
 
   const groupFilters = useMemo(
@@ -266,14 +268,71 @@ export default function App() {
   }, [groupContextMenu, accountContextMenu]);
 
   useEffect(() => {
+    if (!selectedName) return;
+    const frame = window.requestAnimationFrame(() => {
+      accountRowRefs.current.get(selectedName)?.focus();
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [selectedName, visibleAccounts.length]);
+
+  useEffect(() => {
+    if (!dialog) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !busy) {
+        event.preventDefault();
+        setDialog(null);
+        setDialogError("");
+        return;
+      }
+      if (event.key !== "Tab") return;
+      const dialogRoot = document.querySelector<HTMLElement>('[role="dialog"], [role="alertdialog"]');
+      if (!dialogRoot) return;
+      const focusable = Array.from(dialogRoot.querySelectorAll<HTMLElement>(
+        'button:not([disabled]), input:not([disabled]), [href], [tabindex]:not([tabindex="-1"])',
+      ));
+      if (focusable.length === 0) return;
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [dialog, busy]);
+
+  useEffect(() => {
+    const rememberFocus = (event: FocusEvent) => {
+      if (!dialog && event.target instanceof HTMLElement) {
+        previousFocusRef.current = event.target;
+      }
+    };
+    window.addEventListener("focusin", rememberFocus);
+    return () => window.removeEventListener("focusin", rememberFocus);
+  }, [dialog]);
+
+  useEffect(() => {
+    if (dialog || !previousFocusRef.current) return;
+    const previous = previousFocusRef.current;
+    previousFocusRef.current = null;
+    window.requestAnimationFrame(() => previous.focus());
+  }, [dialog]);
+
+  useEffect(() => {
     if (!selected) {
       setPlan(null);
       setPlanLoading(false);
+      setPlanError("");
       return;
     }
     if (selected.trashed) {
       setPlan(null);
       setPlanLoading(false);
+      setPlanError("");
       return;
     }
 
@@ -283,6 +342,7 @@ export default function App() {
     // safe launch look like it belongs to the current selection.
     setPlan(null);
     setPlanLoading(true);
+    setPlanError("");
     setError("");
     call<LaunchPlan>("launch_dry_run", { name: selected.name })
       .then((dryRun) => {
@@ -291,7 +351,9 @@ export default function App() {
       .catch((caught) => {
         if (!cancelled) {
           setPlan(null);
-          setError(errorMessage(caught));
+          const message = errorMessage(caught);
+          setPlanError(message);
+          setError(message);
         }
       })
       .finally(() => {
@@ -311,10 +373,6 @@ export default function App() {
       return;
     }
 
-    if (dialog.kind === "permanentDelete") {
-      await confirmPermanentDeleteAccount(dialog.account);
-      return;
-    }
 
     if (dialog.kind === "deleteGroup") {
       await confirmDeleteGroup(dialog.groupLabel);
@@ -453,7 +511,7 @@ export default function App() {
 
   function deleteAccountFromContextMenu(account: Account) {
     setAccountContextMenu(null);
-    setDialog(account.trashed ? { kind: "permanentDelete", account } : { kind: "delete", account });
+    setDialog({ kind: "delete", account });
   }
 
   function openAccountContextMenu(event: MouseEvent<HTMLButtonElement>, account: Account) {
@@ -604,13 +662,16 @@ export default function App() {
   async function runFullPreflight(account: Account): Promise<LaunchPlan | null> {
     setPlanLoading(true);
     setError("");
+    setPlanError("");
     try {
       const checked = await call<LaunchPlan>("launch_preflight", { name: account.name });
       setPlan(checked);
+      setPlanError("");
       return checked;
     } catch (caught) {
       const message = errorMessage(caught);
       setPlan(null);
+      setPlanError(message);
       setError(message);
       return null;
     } finally {
@@ -627,24 +688,6 @@ export default function App() {
       setDialog(null);
       setPlan(null);
       await refresh(undefined, accountView);
-    } catch (caught) {
-      const message = errorMessage(caught);
-      setDialogError(message);
-      setError(message);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function confirmPermanentDeleteAccount(account: Account) {
-    setBusy(true);
-    setError("");
-    setDialogError("");
-    try {
-      await call<void>("permanently_delete_account", { name: account.name });
-      setDialog(null);
-      setPlan(null);
-      await refresh(undefined, "trash");
     } catch (caught) {
       const message = errorMessage(caught);
       setDialogError(message);
@@ -699,6 +742,23 @@ export default function App() {
     setPlan(null);
     setAccountView("active");
     await refresh(restored.name, "active");
+  }
+
+  async function retryPlan(account: Account) {
+    setPlanLoading(true);
+    setPlanError("");
+    setError("");
+    try {
+      const next = await call<LaunchPlan>("launch_dry_run", { name: account.name });
+      setPlan(next);
+    } catch (caught) {
+      const message = errorMessage(caught);
+      setPlan(null);
+      setPlanError(message);
+      setError(message);
+    } finally {
+      setPlanLoading(false);
+    }
   }
 
   const selectedGroupLabel = selectedGroup === allGroupsValue ? "" : `${selectedGroup} 分组 · `;
@@ -855,6 +915,10 @@ export default function App() {
                   onStartAccountDrag={startAccountDrag}
                   onToggleCollapse={toggleGroupCollapse}
                   selectedName={selected?.name ?? ""}
+                  setAccountRowRef={(name, node) => {
+                    if (node) accountRowRefs.current.set(name, node);
+                    else accountRowRefs.current.delete(name);
+                  }}
                   setDraggingAccountName={setDraggingAccountName}
                   setDropTargetGroup={setDropTargetGroup}
                 />
@@ -885,7 +949,7 @@ export default function App() {
                 <div className="titleBlock">
                   <span className="eyebrow">隔离身份</span>
                   <h1 title={selected.name}>{middleTruncate(selected.name, 44)}</h1>
-                  <span className="planStatus" role="status" aria-live="polite">
+                  <span className="planStatus" role="status" aria-live="polite" aria-atomic="true">
                     {planLoading ? "正在解析启动环境…" : plan ? "启动计划已就绪" : "启动环境尚未解析"}
                   </span>
                 </div>
@@ -923,20 +987,33 @@ export default function App() {
                   <InspectorGroup title="运行">
                     <InfoRow label="真实插件" value={plan ? extensionSummary(plan.extra_extension_paths) : "未解析"} />
                     <InfoRow label="自测插件" value={plan ? extensionSummary(plan.selftest_extension_paths) : "未解析"} />
-                    <InfoRow label="浏览器" value={plan?.browser_binary ?? "未解析"} mono />
+                    <InfoRow label="浏览器" value={plan ? pathBaseName(plan.browser_binary) : "未解析"} mono />
                   </InspectorGroup>
                 </section>
 
+                {planError ? (
+                  <div className="warningBox" role="alert">
+                    <p>{planError}</p>
+                    <button className="subtleButton" type="button" disabled={planLoading} onClick={() => void retryPlan(selected)}>
+                      {planLoading ? "重试中…" : "重试启动检查"}
+                    </button>
+                  </div>
+                ) : null}
+
                 {plan?.privacy_failures.length ? (
-                  <div className="warningBox">
+                  <div className="warningBox" role="alert">
                     {plan.privacy_failures.map((failure) => (
                       <p key={failure}>{failure}</p>
                     ))}
+                    <button className="subtleButton" type="button" disabled={planLoading} onClick={() => void retryPlan(selected)}>
+                      {planLoading ? "重试中…" : "重试启动检查"}
+                    </button>
                   </div>
                 ) : null}
 
                 <details className="argv">
-                  <summary>启动参数</summary>
+                  <summary>启动诊断（路径和参数）</summary>
+                  <p className="diagnosticHint">仅在排查启动失败时展开；默认隐藏本地路径、代理和完整参数。</p>
                   <code>{[plan?.browser_binary, ...(plan?.argv ?? [])].filter(Boolean).join(" ")}</code>
                 </details>
               </div>
@@ -944,10 +1021,7 @@ export default function App() {
               <footer className="detailFooter">
                 <div className="actionBar">
                   {selected.trashed ? (
-                    <>
-                      <ActionButton icon={<ArchiveRestore size={15} />} label="恢复账号" onClick={() => void restoreAccount(selected)} />
-                      <ActionButton danger icon={<Trash2 size={15} />} label="彻底删除" onClick={() => setDialog({ kind: "permanentDelete", account: selected })} />
-                    </>
+                    <ActionButton icon={<ArchiveRestore size={15} />} label="恢复账号" onClick={() => void restoreAccount(selected)} />
                   ) : (
                     <>
                       <ActionButton icon={<Network size={15} />} label="代理" onClick={() => setDialog({ kind: "proxy", account: selected, value: "" })} />
@@ -1054,7 +1128,7 @@ export default function App() {
             onClick={() => deleteAccountFromContextMenu(accountContextMenu.account)}
           >
             <Trash2 size={14} />
-            <span className="contextMenuItemLabel">{accountContextMenu.account.trashed ? "彻底删除" : "删除"}</span>
+            <span className="contextMenuItemLabel">删除到回收站</span>
           </button>
         </div>
       ) : null}
@@ -1075,7 +1149,6 @@ export default function App() {
           }}
           onConfirmDelete={confirmDeleteAccount}
           onConfirmDeleteGroup={(groupLabel) => void confirmDeleteGroup(groupLabel)}
-          onConfirmPermanentDelete={confirmPermanentDeleteAccount}
           groupOptions={groupOptions}
           onQuickGroup={(account, value) => void assignAccountGroup(account, value || null, true)}
           onSubmit={submitDialog}
@@ -1101,6 +1174,7 @@ function AccountGroupSection({
   onToggleCollapse,
   setDraggingAccountName,
   setDropTargetGroup,
+  setAccountRowRef,
 }: {
   canCollapse: boolean;
   collapsed: boolean;
@@ -1117,6 +1191,7 @@ function AccountGroupSection({
   onToggleCollapse: (groupLabel: string) => void;
   setDraggingAccountName: (name: string) => void;
   setDropTargetGroup: (groupLabel: string) => void;
+  setAccountRowRef: (name: string, node: HTMLButtonElement | null) => void;
 }) {
   return (
     <section
@@ -1151,6 +1226,7 @@ function AccountGroupSection({
         ? null
         : group.accounts.map((account) => (
             <button
+              ref={(node) => setAccountRowRef(account.name, node)}
               className={`accountRow ${account.name === selectedName ? "selected" : ""}`}
               draggable={!account.trashed}
               key={account.name}
@@ -1192,7 +1268,6 @@ function EditorDialog({
   onClose,
   onConfirmDelete,
   onConfirmDeleteGroup,
-  onConfirmPermanentDelete,
   groupOptions,
   onQuickGroup,
   onSubmit,
@@ -1204,7 +1279,6 @@ function EditorDialog({
   onClose: () => void;
   onConfirmDelete: (account: Account) => void;
   onConfirmDeleteGroup: (groupLabel: string) => void;
-  onConfirmPermanentDelete: (account: Account) => void;
   groupOptions: GroupOption[];
   onQuickGroup: (account: Account, value: string) => void;
   onSubmit: (event: FormEvent<HTMLFormElement>) => void;
@@ -1227,31 +1301,6 @@ function EditorDialog({
             </button>
             <button className="dangerButton" disabled={busy} type="button" onClick={() => onConfirmDelete(dialog.account)}>
               {busy ? "删除中..." : "删除"}
-            </button>
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  if (dialog.kind === "permanentDelete") {
-    return (
-      <div className="modalBackdrop">
-        <div className="modal" role="alertdialog" aria-modal="true">
-          <button className="modalClose" type="button" aria-label="关闭" onClick={onClose}>
-            <X size={15} />
-          </button>
-          <h2 title={`彻底删除「${dialog.account.name}」？`}>
-            彻底删除「<span className="dialogAccountName">{middleTruncate(dialog.account.name, 28)}</span>」？
-          </h2>
-          <p>将永久删除该账号目录、登录数据和缓存。此操作不可恢复。</p>
-          {error ? <p className="modalError">{error}</p> : null}
-          <div className="modalActions">
-            <button autoFocus className="secondaryButton" disabled={busy} type="button" onClick={onClose}>
-              取消
-            </button>
-            <button className="dangerButton" disabled={busy} type="button" onClick={() => onConfirmPermanentDelete(dialog.account)}>
-              {busy ? "删除中..." : "彻底删除"}
             </button>
           </div>
         </div>
@@ -1352,7 +1401,7 @@ function EditorDialog({
 }
 
 function dialogConfig(
-  dialog: Exclude<DialogState, { kind: "delete" } | { kind: "permanentDelete" } | { kind: "deleteGroup" }>,
+  dialog: Exclude<DialogState, { kind: "delete" } | { kind: "deleteGroup" }>,
 ): {
   title: string;
   label: string;
@@ -1621,7 +1670,6 @@ async function mockInvoke<T>(command: string, args?: Record<string, unknown>): P
   }
   if (command === "rename_account") return { ...accounts[0], name: String(args?.newName ?? "renamed") } as T;
   if (command === "restore_account") return { ...accounts[0], name: String(args?.name ?? accounts[0].name), archived: false, trashed: false } as T;
-  if (command === "permanently_delete_account") return undefined as T;
   if (command === "set_group") {
     return { ...accounts[0], name: String(args?.name ?? accounts[0].name), group: (args?.value as string | null | undefined) ?? null } as T;
   }

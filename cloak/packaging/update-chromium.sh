@@ -62,7 +62,7 @@ if [[ -L "$CB/current" ]]; then
   installed="$(basename "$(readlink "$CB/current")")"; installed="${installed#chromium-}"
 fi
 if [[ -z "$installed" ]]; then
-  d="$(ls -d "$CB"/chromium-* 2>/dev/null | sort -V | tail -1 || true)"
+  d="$(find "$CB" -type d -name 'chromium-*' -prune -print 2>/dev/null | sort -V | tail -1 || true)"
   installed="${d##*/chromium-}"
 fi
 [[ -n "$installed" ]] || die "no installed Chromium found under $CB"

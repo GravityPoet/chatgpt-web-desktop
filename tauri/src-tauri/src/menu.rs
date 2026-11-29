@@ -17,6 +17,8 @@ pub mod event_id {
     pub const SWITCH_PROFILE_PREFIX: &str = "menu:switch-profile:";
     pub const SET_DEFAULT_PROFILE_PREFIX: &str = "menu:set-default-profile:";
     pub const DELETE_PROFILE_PREFIX: &str = "menu:delete-profile:";
+    pub const RESTORE_PROFILE_PREFIX: &str = "menu:restore-profile:";
+    pub const PERMANENTLY_DELETE_PROFILE_PREFIX: &str = "menu:permanently-delete-profile:";
     pub const FP_PRESET_PREFIX: &str = "menu:fp-preset:";
     pub const FP_RANDOMIZE: &str = "menu:fp-randomize";
     pub const FP_ABOUT: &str = "menu:fp-about";
@@ -215,6 +217,7 @@ fn build_profiles_submenu(
     profile_store: &ProfileStore,
 ) -> Submenu<Wry> {
     let profiles = profile_store.list_profiles();
+    let trashed_profiles = profile_store.list_trashed_profiles();
     let current_id = profile_store.current_profile_id();
     let default_id = profile_store.default_profile_id();
 
@@ -245,7 +248,7 @@ fn build_profiles_submenu(
         .unwrap();
         let delete = MenuItemBuilder::with_id(
             format!("{}{}", event_id::DELETE_PROFILE_PREFIX, profile.id),
-            "删除本空间…",
+            "移入回收站…",
         )
         .enabled(profile.id != crate::profile::DEFAULT_PROFILE_ID)
         .build(app)
@@ -292,7 +295,7 @@ fn build_profiles_submenu(
     let rename = MenuItemBuilder::with_id(event_id::RENAME_PROFILE, "重命名当前空间…")
         .build(app)
         .unwrap();
-    let delete = MenuItemBuilder::with_id(event_id::DELETE_PROFILE, "删除当前空间…")
+    let delete = MenuItemBuilder::with_id(event_id::DELETE_PROFILE, "移入回收站…")
         .enabled(!is_default)
         .build(app)
         .unwrap();
@@ -303,6 +306,27 @@ fn build_profiles_submenu(
         .item(&import)
         .item(&rename)
         .item(&delete);
+
+    if !trashed_profiles.is_empty() {
+        builder = builder.separator();
+        let mut trash = SubmenuBuilder::with_id(app, "profiles-trash-submenu", "回收站（点击恢复）");
+        for profile in &trashed_profiles {
+            let restore = MenuItemBuilder::with_id(
+                format!("{}{}", event_id::RESTORE_PROFILE_PREFIX, profile.id),
+                format!("恢复「{}」", profile.name),
+            )
+            .build(app)
+            .unwrap();
+            let permanently_delete = MenuItemBuilder::with_id(
+                format!("{}{}", event_id::PERMANENTLY_DELETE_PROFILE_PREFIX, profile.id),
+                "彻底删除…",
+            )
+            .build(app)
+            .unwrap();
+            trash = trash.item(&restore).item(&permanently_delete);
+        }
+        builder = builder.item(&trash.build().unwrap());
+    }
 
     builder.build().unwrap()
 }
@@ -394,6 +418,14 @@ pub fn extract_set_default_profile_id(event_id: &str) -> Option<&str> {
 
 pub fn extract_delete_profile_id(event_id: &str) -> Option<&str> {
     event_id.strip_prefix(event_id::DELETE_PROFILE_PREFIX)
+}
+
+pub fn extract_restore_profile_id(event_id: &str) -> Option<&str> {
+    event_id.strip_prefix(event_id::RESTORE_PROFILE_PREFIX)
+}
+
+pub fn extract_permanently_delete_profile_id(event_id: &str) -> Option<&str> {
+    event_id.strip_prefix(event_id::PERMANENTLY_DELETE_PROFILE_PREFIX)
 }
 
 /// Helper to extract preset ID from a fingerprint preset menu event ID.

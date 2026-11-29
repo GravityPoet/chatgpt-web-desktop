@@ -52,6 +52,7 @@ const defaults = {
   keep: false,
   raw: false,
   pair: false,
+  startupTimeoutMs: Number(process.env.CLOAK_SELFTEST_STARTUP_TIMEOUT_MS || 30000),
 };
 
 function parseArgs(argv) {
@@ -79,9 +80,13 @@ function parseArgs(argv) {
       case "--keep": o.keep = true; break;
       case "--json": o.raw = true; break;
       case "--pair": o.pair = true; break;
+      case "--startup-timeout-ms": o.startupTimeoutMs = Number(next()); break;
       default:
         throw new Error(`unknown argument: ${a}`);
     }
+  }
+  if (!Number.isInteger(o.startupTimeoutMs) || o.startupTimeoutMs < 5000 || o.startupTimeoutMs > 120000) {
+    throw new Error("--startup-timeout-ms must be an integer between 5000 and 120000");
   }
   if (!o.expectTimezone) o.expectTimezone = o.tz;
   for (const ext of o.extraExtensions) {
@@ -98,6 +103,35 @@ const isPrivateV4 = (ip) =>
 const isLinkLocalV6 = (ip) => /^(fe80|fc|fd)/i.test(ip);
 const isErr = (v) => typeof v !== "string" || v === "" || v.startsWith("ERR:");
 const falsy = (value) => /^(0|off|false|no)$/i.test(String(value ?? ""));
+
+function startupStderrSummary(text) {
+  const lines = String(text || "")
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const classes = new Set();
+  for (const line of lines) {
+    if (/DevTools listening/i.test(line)) classes.add("devtools-listening");
+    if (/sandbox_extension|operation not permitted|permission denied/i.test(line)) classes.add("sandbox-permission");
+    if (/display_link|CVDisplayLink/i.test(line)) classes.add("display-link");
+    if (/error|failed|fatal|crash/i.test(line)) classes.add("error");
+  }
+  return {
+    classes: [...classes],
+    lines: lines.slice(-8).map((line) => line.replace(process.env.HOME || "", "~").slice(0, 300)),
+  };
+}
+
+function startupDiagnosticOptions(opts) {
+  return {
+    headless: opts.headless,
+    pair: opts.pair,
+    startupTimeoutMs: opts.startupTimeoutMs,
+    expectTimezone: opts.expectTimezone,
+    acceptLangConfigured: Boolean(opts.acceptLang),
+    expectIpConfigured: Boolean(opts.expectIp),
+  };
+}
 
 function companionPageSpoofEnabled() {
   if (Object.prototype.hasOwnProperty.call(process.env, "CLOAK_COMPANION_PAGE_SPOOF")) {
@@ -130,11 +164,12 @@ async function startProbeServer() {
   });
   await new Promise((resolve, reject) => {
     server.once("error", reject);
-    server.listen(0, "127.0.0.1", resolve);
+    server.listen(0, "localhost", resolve);
   });
-  const addr = server.address();
+  const endpoint = server.address();
+  if (!endpoint || typeof endpoint === "string") throw new Error("probe server did not expose a TCP endpoint");
   return {
-    url: `http://127.0.0.1:${addr.port}/probe.html`,
+    url: `http://localhost:${endpoint.port}/probe.html`,
     close: () => new Promise((resolve) => server.close(resolve)),
   };
 }
@@ -288,21 +323,47 @@ async function runProbe(serverUrl, opts, seed, writeStorage) {
 
   const child = spawn(BIN, args, {
     env: { ...process.env, TZ: opts.tz },
-    stdio: "ignore",
+    stdio: ["ignore", "ignore", "pipe"],
   });
 
   let client;
+  let stderr = "";
+  child.stderr?.on("data", (chunk) => {
+    if (stderr.length < 16000) stderr += String(chunk);
+  });
+  const startup = {
+    label: "browser-startup",
+    seed: String(seed),
+    userDataProfile: dir.split(/[\\/]/).pop(),
+    timeoutMs: opts.startupTimeoutMs,
+    startedAt: Date.now(),
+    devToolsActivePortSeen: false,
+    browserPid: child.pid,
+  };
   try {
     let port;
-    for (let i = 0; i < 300 && !port; i += 1) {
+    const deadline = Date.now() + opts.startupTimeoutMs;
+    for (let i = 0; i < 1200 && !port && Date.now() < deadline; i += 1) {
       const f = join(dir, "DevToolsActivePort");
       if (existsSync(f)) {
+        startup.devToolsActivePortSeen = true;
         const n = parseInt(readFileSync(f, "utf8").split("\n")[0], 10);
         if (n) port = n;
       }
       if (!port) await sleep(100);
     }
-    if (!port) throw new Error("DevToolsActivePort never appeared");
+    if (!port) {
+      const error = new Error("DevToolsActivePort never appeared");
+      error.startup = {
+        ...startup,
+        stage: "devtools-port",
+        elapsedMs: Date.now() - startup.startedAt,
+        processAlive: child.exitCode === null && child.signalCode === null,
+        stderr: startupStderrSummary(stderr),
+      };
+      throw error;
+    }
+    startup.port = port;
 
     let target;
     for (let i = 0; i < 60 && !target; i += 1) {
@@ -350,7 +411,7 @@ async function runProbe(serverUrl, opts, seed, writeStorage) {
     if (!probe) throw new Error("probe returned nothing");
     const storageBefore = await evaluate(client.send, storageReadExpression);
     if (writeStorage) await evaluate(client.send, storageWriteExpression);
-    return { seed, probe, storageBefore, dir };
+    return { seed, probe, storageBefore, startup: { ...startup, stage: "probe-complete", elapsedMs: Date.now() - startup.startedAt } };
   } finally {
     try { await client?.close(); } catch (_) {}
     if (!opts.keep) {
@@ -421,16 +482,19 @@ async function runProbeWithRetry(label, serverUrl, opts, seed, writeStorage) {
       return await runProbe(serverUrl, opts, seed, writeStorage);
     } catch (error) {
       lastError = error;
+      if (error?.startup) error.startup.attempt = attempt;
       if (!String(error?.message || error).includes("DevToolsActivePort never appeared") || attempt === maxAttempts) {
         break;
       }
       if (!opts.quiet) {
-        console.error(`warn: ${label} browser debug port did not appear; retrying cold launch`);
+        console.error(`warn: ${label} browser debug port did not appear; retrying cold launch (${JSON.stringify(error.startup || {})})`);
       }
       await sleep(500);
     }
   }
-  throw new Error(`${label}: ${lastError?.message || lastError}`);
+  const wrapped = new Error(`${label}: ${lastError?.message || lastError}`);
+  if (lastError?.startup) wrapped.startup = lastError.startup;
+  throw wrapped;
 }
 
 function storageHasMarker(s) {
@@ -603,6 +667,20 @@ async function main() {
     else printReport(report);
 
     process.exitCode = hardFails.length === 0 ? 0 : 1;
+  } catch (error) {
+    if (error?.startup && opts.resultFile) {
+      try {
+        writeFileSync(opts.resultFile, JSON.stringify({
+          ts: Date.now(),
+          verdict: "STARTUP_FAILURE",
+          browser_binary: BIN.split(/[\\/]/).pop(),
+          options: startupDiagnosticOptions(opts),
+          startup: error.startup,
+          error: String(error.message || error),
+        }, null, 2));
+      } catch (_) {}
+    }
+    throw error;
   } finally {
     await server.close();
   }

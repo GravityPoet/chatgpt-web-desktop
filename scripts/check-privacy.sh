@@ -85,8 +85,8 @@ scan_range() {
 }
 
 scan_pre_push() {
-  local local_ref local_sha remote_ref remote_sha
-  while read -r local_ref local_sha remote_ref remote_sha; do
+  local local_sha remote_sha
+  while read -r _local_ref local_sha _remote_ref remote_sha; do
     scan_range "$remote_sha" "$local_sha"
   done
 }

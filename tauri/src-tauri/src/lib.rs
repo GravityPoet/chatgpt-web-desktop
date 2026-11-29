@@ -746,9 +746,9 @@ fn delete_profile_by_id(app: &AppHandle<Wry>, profile_id: &str) {
     };
 
     if !native_confirm(
-        "删除账号空间",
+        "移入回收站",
         &format!(
-            "删除账号空间「{}」？\n\n本空间的所有 cookie、登录态、缓存与本地存储将被永久删除。其他空间不受影响。",
+            "将账号空间「{}」移入回收站？\n\n登录态、缓存和本地 WebView 数据会保留，可从回收站恢复。其他空间不受影响。",
             target.name
         ),
     ) {
@@ -756,33 +756,67 @@ fn delete_profile_by_id(app: &AppHandle<Wry>, profile_id: &str) {
     }
 
     let deleting_current = profile_store.current_profile_id() == target.id;
-    if let Err(error) = profile_store.delete_profile(&target.id) {
-        show_menu_error(format!("删除空间失败：{error}"));
+    if let Err(error) = profile_store.trash_profile(&target.id) {
+        show_menu_error(format!("移入回收站失败：{error}"));
         return;
     }
 
     rebuild_menu(app, &profile_store);
 
-    let mut can_remove_data_store = true;
     if deleting_current {
         browser::close_auth_popups(app);
         if let Err(error) = browser::rebuild_main_window(app, &profile_store, None) {
-            can_remove_data_store = false;
             show_menu_error(format!("重建窗口失败：{error}"));
         }
     } else {
-        native_alert("ChatGPT Rust", &format!("已删除账号空间「{}」。", target.name));
+        native_alert("ChatGPT Rust", &format!("已将账号空间「{}」移入回收站，可恢复。", target.name));
     }
+}
 
-    if can_remove_data_store {
-        remove_profile_data_store(app, &target.id);
+fn restore_profile_by_id(app: &AppHandle<Wry>, profile_id: &str) {
+    let profile_store = app.state::<ProfileStore>();
+    let profile = match profile_store.restore_profile(profile_id) {
+        Ok(profile) => profile,
+        Err(error) => {
+            show_menu_error(format!("恢复空间失败：{error}"));
+            return;
+        }
+    };
+    rebuild_menu(app, &profile_store);
+    native_alert("ChatGPT Rust", &format!("已恢复账号空间「{}」。", profile.name));
+}
+
+fn permanently_delete_profile_by_id(app: &AppHandle<Wry>, profile_id: &str) {
+    if !native_confirm(
+        "彻底删除回收站空间",
+        "这会永久删除该空间的登录态、缓存和本地 WebView 数据，无法恢复。确定继续吗？",
+    ) {
+        return;
     }
+    let profile_store = app.state::<ProfileStore>();
+    if let Err(error) = profile_store.permanently_delete_profile(profile_id) {
+        show_menu_error(format!("彻底删除空间失败：{error}"));
+        return;
+    }
+    remove_profile_data_store(app, profile_id);
+    rebuild_menu(app, &profile_store);
+    native_alert("ChatGPT Rust", "已永久删除回收站中的账号空间数据。此操作不可恢复。");
 }
 
 // --- Menu event handler ---
 
 fn handle_menu_event(app: &AppHandle<Wry>, event: tauri::menu::MenuEvent) {
     let id = event.id().as_ref();
+
+    if let Some(profile_id) = menu::extract_restore_profile_id(id) {
+        restore_profile_by_id(app, profile_id);
+        return;
+    }
+
+    if let Some(profile_id) = menu::extract_permanently_delete_profile_id(id) {
+        permanently_delete_profile_by_id(app, profile_id);
+        return;
+    }
 
     if let Some(profile_id) = menu::extract_delete_profile_id(id) {
         delete_profile_by_id(app, profile_id);
@@ -1222,44 +1256,29 @@ fn handle_menu_event(app: &AppHandle<Wry>, event: tauri::menu::MenuEvent) {
             } else {
                 doc.name.clone()
             };
-            let profile = match profile_store.create_profile(&name) {
+            let homepage = match ProfileStore::validated_homepage(doc.homepage.as_deref().unwrap_or("").trim()) {
+                Ok(homepage) => homepage,
+                Err(error) => {
+                    show_menu_error(format!("导入首页失败：{error}"));
+                    return;
+                }
+            };
+            let fingerprint = doc.fingerprint.filter(|_| doc.fingerprint_disabled != Some(true));
+            let meta = profile::ProfileMeta {
+                homepage,
+                fingerprint_disabled: fingerprint.is_none(),
+                fingerprint,
+                enhanced_privacy: doc.enhanced_privacy_enabled,
+                webrtc_enabled: doc.webrtc_enabled.unwrap_or(false),
+                ..Default::default()
+            };
+            let profile = match profile_store.create_profile_with_meta(&name, &meta) {
                 Ok(profile) => profile,
                 Err(error) => {
                     show_menu_error(format!("创建导入空间失败：{error}"));
                     return;
                 }
             };
-            if let Some(ref homepage) = doc.homepage {
-                if !homepage.trim().is_empty() {
-                    if let Err(error) = profile_store.set_homepage(&profile.id, homepage) {
-                        show_menu_error(format!("导入首页失败：{error}"));
-                        let _ = profile_store.delete_profile(&profile.id);
-                        return;
-                    }
-                }
-            }
-            let mut meta = profile_store.get_meta(&profile.id);
-            if let Some(fp) = doc.fingerprint {
-                if doc.fingerprint_disabled == Some(true) {
-                    meta.fingerprint = None;
-                    meta.fingerprint_disabled = true;
-                } else {
-                    meta.fingerprint = Some(fp);
-                    meta.fingerprint_disabled = false;
-                }
-            } else {
-                meta.fingerprint = None;
-                meta.fingerprint_disabled = true;
-            }
-            meta.enhanced_privacy = doc.enhanced_privacy_enabled;
-            if let Some(webrtc_enabled) = doc.webrtc_enabled {
-                meta.webrtc_enabled = webrtc_enabled;
-            }
-            if let Err(error) = profile_store.set_meta(&profile.id, &meta) {
-                show_menu_error(format!("导入空间设置失败：{error}"));
-                let _ = profile_store.delete_profile(&profile.id);
-                return;
-            }
             if let Err(error) = profile_store.switch_profile(&profile.id) {
                 show_menu_error(format!("切换导入空间失败：{error}"));
                 return;

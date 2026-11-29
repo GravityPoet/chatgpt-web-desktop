@@ -170,6 +170,18 @@ Before changing launcher, picker, extension loading, or selftest behavior, run:
 packaging/verify-challenge-contract.sh
 ```
 
+The selftest uses a bounded browser-startup wait (30 seconds by default). For a
+slow or diagnostic runner, increase it explicitly without disabling the gate:
+
+```bash
+CLOAK_SELFTEST_STARTUP_TIMEOUT_MS=60000 \
+  node selftest/run-selftest.mjs --headless --quiet --result-file selftest/last-result.json
+```
+
+If Chromium cannot create `DevToolsActivePort`, the result file records only the
+startup stage, elapsed time, process liveness, and classified/redacted stderr
+tail. It does not record cookies, account data, or full local paths.
+
 That contract check uses a temporary account directory, verifies the current
 CloakBrowser binary hash, asserts Rust and Bash dry-run challenge flags/default
 extensions, confirms `沉浸式翻译` is not default-loaded, and runs the pair-mode

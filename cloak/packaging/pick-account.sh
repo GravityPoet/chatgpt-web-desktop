@@ -153,7 +153,7 @@ end if
 return "CANCEL"
 OSA
 )"
-  if [[ "$out" == "OK$tab"* ]]; then ask2_state="OK"; ask2_val="${out#OK$tab}"
+  if [[ "$out" == "OK$tab"* ]]; then ask2_state="OK"; ask2_val="${out#OK"$tab"}"
   else ask2_state="CANCEL"; ask2_val=""; fi
 }
 
@@ -289,7 +289,7 @@ do_rename() {
   local n new d s
   n="$(pick_account "重命名哪个账号：")"
   [[ -z "$n" ]] && return 0
-  new="$(ask "「$n」的新名字（可用邮箱格式，如 poet-quench-9i@example.test）：")"
+  new="$(ask "「$n」的新名字（可用字母、数字、点号或短横线）：")"
   [[ -z "$new" ]] && return 0
   valid_account_name "$new" || { choose "$invalid_name_message" "好" >/dev/null; return 0; }
   d="$ACCT_BASE/$n"
@@ -311,7 +311,7 @@ do_delete() {
   n="$(pick_account "删除哪个账号（会清除它的登录）：")"
   [[ -z "$n" ]] && return 0
   [[ "$(confirm "删除「$n」？将永久清除它的 cookie / 登录，无法撤销。")" == "yes" ]] || return 0
-  rm -rf "$ACCT_BASE/$n"
+  rm -rf "${ACCT_BASE:?}/$n"
   return 0
 }
 
@@ -322,7 +322,7 @@ main_menu() {
   [[ -z "$choice" ]] && exit 0
   case "$choice" in
     "$NEW")
-      n="$(ask "新账号名字（可用邮箱格式，如 poet-quench-9i@example.test）：")"
+      n="$(ask "新账号名字（可用字母、数字、点号或短横线）：")"
       [[ -z "$n" ]] && exit 0
       valid_account_name "$n" || { choose "$invalid_name_message" "好" >/dev/null; main_menu; return; }
       create_account "$n" || { main_menu; return; }
