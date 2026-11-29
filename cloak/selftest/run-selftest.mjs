@@ -326,6 +326,7 @@ async function runProbe(serverUrl, opts, seed, writeStorage) {
   const child = spawn(BIN, args, {
     env: { ...process.env, TZ: opts.tz },
     stdio: ["ignore", "ignore", "pipe"],
+    detached: process.platform !== "win32",
   });
 
   let client;
@@ -346,11 +347,11 @@ async function runProbe(serverUrl, opts, seed, writeStorage) {
     let port;
     const deadline = Date.now() + opts.startupTimeoutMs;
     for (let i = 0; i < 1200 && !port && Date.now() < deadline; i += 1) {
-      const f = join(dir, "DevToolsActivePort");
-      if (existsSync(f)) {
+      const activePortPath = join(dir, "DevToolsActivePort");
+      if (existsSync(activePortPath)) {
         startup.devToolsActivePortSeen = true;
-        const n = parseInt(readFileSync(f, "utf8").split("\n")[0], 10);
-        if (n) port = n;
+        const candidate = parseInt(readFileSync(activePortPath, "utf8").split("\n")[0], 10);
+        if (candidate) port = candidate;
       }
       if (!port) await sleep(100);
     }
@@ -365,7 +366,21 @@ async function runProbe(serverUrl, opts, seed, writeStorage) {
       };
       throw error;
     }
-    startup.port = port;
+    const endpointReady = await fetch(`http://${LOCAL_PROBE_HOST}:${port}/json/version`)
+      .then((response) => response.ok)
+      .catch(() => false);
+    if (!endpointReady) {
+      const error = new Error("DevTools endpoint never became ready");
+      error.startup = {
+        ...startup,
+        stage: "devtools-endpoint",
+        elapsedMs: Date.now() - startup.startedAt,
+        processAlive: child.exitCode === null && child.signalCode === null,
+        stderr: startupStderrSummary(stderr),
+      };
+      throw error;
+    }
+    startup.endpointReady = true;
 
     let target;
     for (let i = 0; i < 60 && !target; i += 1) {
@@ -417,6 +432,9 @@ async function runProbe(serverUrl, opts, seed, writeStorage) {
   } finally {
     try { await client?.close(); } catch (_) {}
     if (!opts.keep) {
+      if (process.platform !== "win32" && child.pid && child.exitCode === null && child.signalCode === null) {
+        try { process.kill(-child.pid, "SIGKILL"); } catch (_) {}
+      }
       try { child.kill("SIGKILL"); } catch (_) {}
       await Promise.race([
         new Promise((resolve) => child.once("exit", resolve)),
@@ -481,11 +499,16 @@ async function runProbeWithRetry(label, serverUrl, opts, seed, writeStorage) {
   let lastError;
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     try {
-      return await runProbe(serverUrl, opts, seed, writeStorage);
+      const result = await runProbe(serverUrl, opts, seed, writeStorage);
+      // On macOS, Chromium's helper processes can outlive the top-level child
+      // briefly after the throwaway profile is closed. Give the next pair
+      // probe a bounded cold-start gap rather than racing that teardown.
+      if (opts.pair) await sleep(1200);
+      return result;
     } catch (error) {
       lastError = error;
       if (error?.startup) error.startup.attempt = attempt;
-      if (!String(error?.message || error).includes("DevToolsActivePort never appeared") || attempt === maxAttempts) {
+      if (!String(error?.message || error).includes("DevTools") || attempt === maxAttempts) {
         break;
       }
       if (!opts.quiet) {
