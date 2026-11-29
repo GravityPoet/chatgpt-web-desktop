@@ -231,7 +231,10 @@ impl ProfileStore {
         fs::create_dir_all(profile_dir.join(WEBVIEW_DATA_DIR))
             .map_err(|e| format!("failed to create profile directory: {e}"))?;
 
-        Self::write_meta(&profile_dir, meta)?;
+        if let Err(error) = Self::write_meta(&profile_dir, meta) {
+            let _ = fs::remove_dir_all(&profile_dir);
+            return Err(error);
+        }
         let mut next = m.clone();
         next.profiles.push(profile.clone());
         if let Err(error) = Self::persist_manifest(&self.base_dir, &next) {
