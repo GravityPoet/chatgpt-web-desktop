@@ -37,6 +37,8 @@ const BROWSER_IDENTITY = {
   },
 };
 
+const LOCAL_PROBE_HOST = "localhost";
+
 const defaults = {
   seed: "24680",
   seedB: "13579",
@@ -169,7 +171,7 @@ async function startProbeServer() {
   const endpoint = server.address();
   if (!endpoint || typeof endpoint === "string") throw new Error("probe server did not expose a TCP endpoint");
   return {
-    url: `http://localhost:${endpoint.port}/probe.html`,
+    url: `http://${LOCAL_PROBE_HOST}:${endpoint.port}/probe.html`,
     close: () => new Promise((resolve) => server.close(resolve)),
   };
 }
