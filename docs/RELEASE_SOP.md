@@ -36,6 +36,9 @@
 - Rust releases use the disambiguated annotated tag
   `chatgpt-rust-v<MAJOR.MINOR.PATCH>` because the historical `v0.2.x` tag
   namespace belongs to ChatGPT Swift.
+- The `chatgpt-rust-v0.2.1` tag is retained as an un-published pre-correction
+  candidate; the customer release target is `chatgpt-rust-v0.2.2` after the
+  generated `tauri/dist/ChatGPT Rust.app` uniqueness fix.
 - The current Rust macOS target is arm64 and macOS 14+; it is released as a
   separately verified self-signed DMG from `tauri/packaging/make-signed-dmg.sh`.
 - Rust release assets are uploaded to a separate GitHub Release titled
@@ -95,6 +98,8 @@ gh release create chatgpt-rust-v<MAJOR.MINOR.PATCH> \
 
 | Date | Version/Tag | Command | Error signature | Root cause | Fix | Prevention |
 | --- | --- | --- | --- | --- | --- | --- |
+| 2026-12-01 | chatgpt-rust-v0.2.1 pre-tag | `npm run install:local` | `local.chatgpt-rust.tauri is not unique ... tauri/dist/ChatGPT Rust.app` | The Rust installer removed the generated `target` bundle but not the generated `dist` app left by the DMG builder | Remove only the generated `tauri/dist/ChatGPT Rust.app` from LaunchServices and disk before/after installing the canonical `/Applications` app; bump the customer Rust candidate to `0.2.2` and keep `chatgpt-rust-v0.2.1` un-published | Generated app bundles in repository `dist` directories must be treated as staging artifacts and excluded before the uniqueness gate |
+| 2026-12-01 | v0.2.8 / chatgpt-rust-v0.2.1 tag push | `git push ... refs/tags/...` | `隐私保护已拦截 pre-push` with historical commit fixture paths | The privacy hook's new-tag ancestry probe used stale tracking ancestry while validating a tag push | Refresh `refs/remotes/origin/main` and retry the exact tag push through the configured remote name; no history rewrite or hook bypass was used | For new tags, refresh tracking refs immediately before push and preserve the privacy hook; never use `--no-verify` |
 | 2026-11-30 | chatgpt-rust-v0.2.1 pre-tag | `(cd tauri && cargo test --locked --all-targets)` | `could not find Cargo.toml in .../chatgpt-web-desktop/tauri` | The Tauri package's Cargo manifest is under `tauri/src-tauri/`, while the SOP command used the npm package directory as the Cargo working directory | Run `cargo test --locked --all-targets --manifest-path tauri/src-tauri/Cargo.toml`; keep `npm` commands in `tauri/` | Release commands must use the explicit `tauri/src-tauri/Cargo.toml` manifest path; do not assume the npm workspace root is the Cargo root |
 | 2026-11-30 | v0.2.8 arm64 pre-tag | `CHATGPT_SWIFT_KEEP_TRANSIENT_APP=1 ./packaging/make-app.sh` | `error: binary contains unsupported architectures (x86_64 arm64): .../Sparkle.framework/.../Sparkle` | SwiftPM resolved Sparkle 2.9.6 as the vendor's Universal macOS XCFramework slice even though the main app was built with `--arch arm64` | Thin only Mach-O files inside the staged Sparkle framework to arm64 before signing, then run the strict whole-bundle architecture verifier | An arm64 main executable is insufficient: verify every embedded executable and reject any extra architecture before DMG creation |
 | 2026-08-25 | v0.1.2 | `git ls-remote origin` | `Could not resolve hostname ssh.github.com` | Current sandbox network/DNS could not reach the SSH remote | Rerun network-dependent GitHub operations with approved external execution and verify the remote SHA afterward | Treat sandbox DNS failure as an execution-environment issue; do not infer repository or tag state from the failed read |

@@ -1,6 +1,6 @@
 [package]
 name = "chatgpt-rust"
-version = "0.2.1"
+version = "0.2.2"
 description = "Cross-platform ChatGPT desktop wrapper with privacy spaces, built on Rust/Tauri."
 authors = ["Contributors"]
 edition = "2021"
