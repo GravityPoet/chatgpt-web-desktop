@@ -250,14 +250,16 @@ jobs:
           cleanup_verify_mount
           trap - EXIT
 
-          shasum -a 256 "$dmg_path" > "${dmg_path}.sha256"
-          test -s "${dmg_path}.sha256"
-          (cd "$(dirname "$dmg_path")" && shasum -a 256 -c "$(basename "$dmg_path").sha256")
+          dmg_dir="$(dirname "$dmg_path")"
+          dmg_name="$(basename "$dmg_path")"
+          (cd "$dmg_dir" && shasum -a 256 "$dmg_name" > "$dmg_name.sha256" && shasum -a 256 -c "$dmg_name.sha256")
+          test -s "$dmg_dir/$dmg_name.sha256"
           public_dmg_path="dist/ChatGPT.Swift.dmg"
           public_checksum_path="${public_dmg_path}.sha256"
           cp "$dmg_path" "$public_dmg_path"
-          shasum -a 256 "$public_dmg_path" > "$public_checksum_path"
-          (cd "$(dirname "$public_dmg_path")" && shasum -a 256 -c "$(basename "$public_checksum_path")")
+          public_dmg_dir="$(dirname "$public_dmg_path")"
+          public_dmg_name="$(basename "$public_dmg_path")"
+          (cd "$public_dmg_dir" && shasum -a 256 "$public_dmg_name" > "$(basename "$public_checksum_path")" && shasum -a 256 -c "$(basename "$public_checksum_path")")
 
       - name: Publish GitHub release assets
         env:
