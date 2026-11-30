@@ -253,6 +253,11 @@ jobs:
           shasum -a 256 "$dmg_path" > "${dmg_path}.sha256"
           test -s "${dmg_path}.sha256"
           (cd "$(dirname "$dmg_path")" && shasum -a 256 -c "$(basename "$dmg_path").sha256")
+          public_dmg_path="dist/ChatGPT.Swift.dmg"
+          public_checksum_path="${public_dmg_path}.sha256"
+          cp "$dmg_path" "$public_dmg_path"
+          shasum -a 256 "$public_dmg_path" > "$public_checksum_path"
+          (cd "$(dirname "$public_dmg_path")" && shasum -a 256 -c "$(basename "$public_checksum_path")")
 
       - name: Publish GitHub release assets
         env:
@@ -262,11 +267,11 @@ jobs:
           ENABLE_SPARKLE: ${{ inputs.enable_sparkle }}
           PRERELEASE: ${{ inputs.prerelease }}
         run: |
-          dmg_path="dist/ChatGPT Swift.dmg"
-          checksum_path="${dmg_path}.sha256"
+          public_dmg_path="dist/ChatGPT.Swift.dmg"
+          checksum_path="${public_dmg_path}.sha256"
           appcast_path="dist/sparkle-appcast/appcast.xml"
           title="ChatGPT Swift $TAG"
-          assets=("$dmg_path" "$checksum_path")
+          assets=("$public_dmg_path" "$checksum_path")
           if [[ "$ENABLE_SPARKLE" == "true" ]]; then
             assets+=("$appcast_path")
           fi

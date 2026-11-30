@@ -58,7 +58,7 @@ commit is fixed:
 
 ```bash
 (cd tauri && npm ci)
-(cd tauri && cargo test --locked --all-targets)
+(cargo test --locked --all-targets --manifest-path tauri/src-tauri/Cargo.toml)
 (cd tauri && npm run build:app)
 (cd tauri && ./packaging/make-signed-dmg.sh)
 git tag -a chatgpt-rust-v<MAJOR.MINOR.PATCH> -m "ChatGPT Rust <MAJOR.MINOR.PATCH>"
@@ -72,10 +72,10 @@ gh release create chatgpt-rust-v<MAJOR.MINOR.PATCH> \
 
 ## Artifacts and verification
 
-- CI artifacts: `swift/dist/ChatGPT Swift.dmg` and `swift/dist/ChatGPT Swift.dmg.sha256`
+- CI build artifact: `swift/dist/ChatGPT Swift.dmg`; public release assets use the established customer names `ChatGPT.Swift.dmg` and `ChatGPT.Swift.dmg.sha256`.
 - Local artifacts, when generated: `swift/dist/ChatGPT Swift.zip` and `swift/dist/ChatGPT Swift.dmg`
 - Verify with `swift/packaging/verify-app-bundle.sh`, `hdiutil verify`, the
-  basename-only checksum generation/check, and `gh release view <tag>`.
+  basename-only checksum generation/check for the public alias, and `gh release view <tag>`.
 - Verify `LSRequiresNativeExecution=true` and `LSArchitecturePriority=[arm64]`; the current release channel publishes native Apple Silicon only and does not claim Intel/Universal support.
 - Local self-signed `spctl` rejection is expected; codesign integrity and the local/GitHub entitlement allowlist remain required.
 - Before publishing a macOS update, compare `codesign -dr -` from the mounted candidate DMG with the previous published DMG. A changed certificate leaf/designated requirement is an identity migration; publish one-time TCC reauthorization guidance and make no silent-continuity claim.
