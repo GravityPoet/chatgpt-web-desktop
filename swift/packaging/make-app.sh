@@ -102,8 +102,8 @@ fi
 unregister_app_bundle "$APP_DIR"
 rm -rf "$APP_DIR"
 
-swift build -c release --arch arm64 --arch x86_64
-UNIVERSAL_RELEASE_DIR="$(swift build -c release --arch arm64 --arch x86_64 --show-bin-path)"
+swift build -c release --arch arm64
+ARM64_RELEASE_DIR="$(swift build -c release --arch arm64 --show-bin-path)"
 
 if [[ -z "$SIGN_IDENTITY" ]]; then
   SIGN_IDENTITY="$("$REPO_ROOT/tauri/packaging/ensure-local-codesign-cert.sh")"
@@ -122,7 +122,7 @@ esac
 
 mkdir -p "$MACOS" "$RESOURCES" "$FRAMEWORKS"
 
-cp "$UNIVERSAL_RELEASE_DIR/$BINARY_NAME" "$MACOS/$BINARY_NAME"
+cp "$ARM64_RELEASE_DIR/$BINARY_NAME" "$MACOS/$BINARY_NAME"
 cp "$ROOT/packaging/Info.plist" "$CONTENTS/Info.plist"
 
 if [[ -n "$SHORT_VERSION_OVERRIDE" ]]; then
@@ -164,7 +164,8 @@ fi
 
 SPARKLE_FRAMEWORK_SOURCE=""
 for candidate in \
-  "$UNIVERSAL_RELEASE_DIR/Sparkle.framework" \
+  "$ARM64_RELEASE_DIR/Sparkle.framework" \
+  "$ROOT/.build/artifacts/sparkle/Sparkle/Sparkle.xcframework/macos-arm64/Sparkle.framework" \
   "$ROOT/.build/artifacts/sparkle/Sparkle/Sparkle.xcframework/macos-arm64_x86_64/Sparkle.framework"
 do
   candidate_info="$candidate/Versions/Current/Resources/Info.plist"
@@ -181,6 +182,25 @@ if [[ -z "$SPARKLE_FRAMEWORK_SOURCE" ]]; then
   exit 2
 fi
 /usr/bin/ditto "$SPARKLE_FRAMEWORK_SOURCE" "$FRAMEWORKS/Sparkle.framework"
+
+# Sparkle currently ships its macOS binary as a universal XCFramework slice.
+# Thin only the embedded copy before signing; never modify SwiftPM's artifact.
+while IFS= read -r -d '' candidate; do
+  if ! /usr/bin/file -b "$candidate" | /usr/bin/grep -q 'Mach-O'; then
+    continue
+  fi
+  architectures="$(/usr/bin/lipo -archs "$candidate" | tr -s ' ' | sed 's/^ //;s/ $//')"
+  case " $architectures " in
+    *" arm64 "*) ;;
+    *) echo "error: embedded Sparkle binary has no arm64 slice: $candidate ($architectures)" >&2; exit 2 ;;
+  esac
+  if [[ "$architectures" != "arm64" ]]; then
+    thinned="$candidate.arm64.$$"
+    /usr/bin/lipo "$candidate" -thin arm64 -output "$thinned"
+    chmod 755 "$thinned"
+    mv -f "$thinned" "$candidate"
+  fi
+done < <(/usr/bin/find "$FRAMEWORKS/Sparkle.framework" -type f -perm -111 -print0)
 
 if ! /usr/bin/otool -l "$MACOS/$BINARY_NAME" | /usr/bin/grep -q '@executable_path/../Frameworks'; then
   /usr/bin/install_name_tool -add_rpath "@executable_path/../Frameworks" "$MACOS/$BINARY_NAME"

@@ -1064,7 +1064,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             windowTitleDisplayMode: WindowTitleSettings.mode(),
             notesAutomationStatus: "按需请求；首次插入选中备忘录正文时由 macOS 弹出授权。",
             updateStatus: updateCheckStatus,
-            distributionStatus: "\(sparkleStatus)。当前交付采用本地统一自签名；打包与安装脚本会验收 codesign、universal 架构和最低系统版本。Developer ID 与公证仅是可选外部分发路径。",
+            distributionStatus: "\(sparkleStatus)。当前交付采用本地统一自签名；打包与安装脚本会验收 codesign、arm64 架构和最低系统版本。Developer ID 与公证仅是可选外部分发路径。",
             autoOpenFinderAfterDownload: UserDefaults.standard.bool(forKey: "ChatGPTSwiftWeb.DownloadCenter.AutoOpenFinder"),
             networkStatus: MainActor.assumeIsolated { "\(NetworkStatusMonitor.shared.availability.title) · \(NetworkStatusMonitor.shared.interfaceDescription)" },
             quickWindowEnabled: QuickWindowPreferences.isEnabled,
@@ -1263,7 +1263,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             ("更新检查", updateCheckStatus),
             ("Sparkle", sparkleStatus),
             ("发行页", releasePageURL.absoluteString),
-            ("签名策略", "本地统一自签名；codesign、universal 架构和最低系统版本由打包与安装脚本验收。"),
+            ("签名策略", "本地统一自签名；codesign、arm64 架构和最低系统版本由打包与安装脚本验收。"),
             ("可选外部分发", "仅选择 Developer ID 分发时才要求 notarization / stapler；不影响本地安装验收。"),
         ]))
 

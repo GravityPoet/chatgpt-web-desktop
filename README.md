@@ -4,12 +4,12 @@
 
 <p align="center">
   <strong>Use ChatGPT Web's visible model and reasoning controls in a fast, private 2.7 MB native desktop app.</strong><br>
-  <em>Keep the web selector and thinking controls in view for complex code, math, and research — wrapped in a lightweight, isolated macOS shell (macOS 12+ Universal).</em>
+  <em>Keep the web selector and thinking controls in view for complex code, math, and research — wrapped in a lightweight, isolated Apple Silicon macOS shell (macOS 12+ arm64).</em>
 </p>
 
 <p align="center">
   <a href="https://github.com/GravityPoet/chatgpt-web-desktop/releases/latest"><img src="https://img.shields.io/github/v/release/GravityPoet/chatgpt-web-desktop?label=Latest%20Release&color=007AFF" alt="Latest Release"></a>
-  <a href="https://github.com/GravityPoet/chatgpt-web-desktop/releases/latest"><img src="https://img.shields.io/badge/macOS-12.0%2B%20Universal-34C759" alt="macOS 12+ Universal"></a>
+  <a href="https://github.com/GravityPoet/chatgpt-web-desktop/releases/latest"><img src="https://img.shields.io/badge/macOS-12.0%2B%20arm64-34C759" alt="macOS 12+ arm64"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT"></a>
 </p>
 
@@ -34,7 +34,7 @@ When working on difficult programming, architecture design, mathematical proofs,
 | **Thinking Effort Control** | Official clients may expose a different set of visible controls | **Direct web controls**: use the model picker and reasoning settings exposed by ChatGPT Web |
 | **Web Surface** | Official clients may expose a different set of web controls | **Use the model picker and tools currently visible to your account** |
 | **macOS Compatibility** | Locked to macOS 14+ Sonoma | **Native support for macOS 12.0+** (Monterey, Ventura, Sonoma, Sequoia) |
-| **App Footprint** | Heavy Electron wrappers (>150 MB) | **~2.7 MB DMG** (Native Swift universal binary for Intel & Apple Silicon) |
+| **App Footprint** | Heavy Electron wrappers (>150 MB) | **~2.7 MB DMG** (Native Swift arm64 binary for Apple Silicon) |
 | **Workspace Focus** | Buried in dozens of browser tabs | **Dedicated Dock tile**, window position restore & single-instance lock |
 | **Context Workflow** | Manual copy-pasting from notes | **1-click Apple Notes prompt insertion** (`Cmd+Option+N`) |
 | **Task Awareness** | Constantly checking if long reasoning finished | **Native macOS background notifications** when answers finish |
@@ -48,7 +48,7 @@ When working on difficult programming, architecture design, mathematical proofs,
 Use the model picker and reasoning settings exposed by ChatGPT Web without adding another client-side router or replacing the page's controls. The wrapper preserves the web workflow for complex codebases, refactors, and research; it cannot guarantee how the service routes or limits a request after it leaves the app.
 
 ### 2. ChatGPT Web in a focused 2.7 MB desktop shell
-Use the ChatGPT Web surface and the tools currently available to your account without browser tab clutter. Built on native AppKit + WKWebView with a small footprint on macOS 12+ (Apple Silicon & Intel).
+Use the ChatGPT Web surface and the tools currently available to your account without browser tab clutter. Built on native AppKit + WKWebView with a small footprint on macOS 12+ for Apple Silicon arm64.
 
 ### 3. Native macOS Integrations for Power Users
 - **Apple Notes Context Bridge (`Cmd+Option+N`)**: Instantly inject the title and body of your selected Apple Note into the prompt input box.
@@ -63,7 +63,7 @@ Use the ChatGPT Web surface and the tools currently available to your account wi
 
 ## Quick Start
 
-> **Prerequisites**: macOS 12.0+ (Apple Silicon M-Series or Intel Mac) and an active ChatGPT account.
+> **Prerequisites**: macOS 12.0+ on Apple Silicon (arm64) and an active ChatGPT account.
 
 ### Option 1: Direct Download (Recommended)
 
@@ -81,7 +81,7 @@ cd chatgpt-web-desktop/swift
 ./packaging/make-app.sh
 ```
 
-The universal app will be created at `dist/ChatGPT Swift.zip`.
+The arm64 app will be created at `dist/ChatGPT Swift.zip`.
 
 ## Who Needs This?
 
@@ -92,7 +92,7 @@ The universal app will be created at `dist/ChatGPT Swift.zip`.
 
 ## Implementations
 
-- **`swift/` (Primary macOS App)**: Native macOS AppKit + WKWebView wrapper. Universal arm64 + x86_64 binary for macOS 12+. (Recommended for Mac users).
+- **`swift/` (Primary macOS App)**: Native macOS AppKit + WKWebView wrapper. Native Apple Silicon arm64 binary for macOS 12+. (Recommended for Apple Silicon Mac users).
 - **`tauri/` (Cross-Platform)**: Rust + Tauri v2 implementation; the current packaged macOS profile-isolation route requires macOS 14+, while Windows/Linux paths need target-environment validation.
 - **`cloak/` (Multi-Account)**: Specialized launcher for power users running multiple ChatGPT accounts with isolated Chromium profiles, fingerprint seeds, and network-derived timezone alignment.
 

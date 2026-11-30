@@ -8,7 +8,7 @@ BUNDLE_ID="local.chatgpt-web.swift"
 BINARY_NAME="ChatGPTSwiftWeb"
 MINIMUM_SYSTEM_VERSION="12.0"
 EXPECTED_SPARKLE_VERSION="2.9.6"
-REQUIRED_ARCHITECTURES=(arm64 x86_64)
+REQUIRED_ARCHITECTURES=(arm64)
 
 if [[ -z "$APP_PATH" || $# -gt 2 ]]; then
   echo "usage: $0 </path/to/$APP_NAME.app> [github|developer-id|auto]" >&2
@@ -31,16 +31,22 @@ if [[ ! -d "$APP_PATH" || ! -f "$INFO_PLIST" || ! -x "$MAIN_BINARY" ]]; then
   exit 2
 fi
 
-verify_universal_binary() {
+verify_required_architectures() {
   local binary="$1"
   local architecture
+  local actual_architectures
   # Current lipo accepts a single architecture per -verify_arch invocation.
   for architecture in "${REQUIRED_ARCHITECTURES[@]}"; do
     if ! /usr/bin/lipo "$binary" -verify_arch "$architecture" >/dev/null; then
-      echo "error: binary is not arm64+x86_64 universal: $binary" >&2
+      echo "error: binary is not arm64: $binary" >&2
       return 1
     fi
   done
+  actual_architectures="$(/usr/bin/lipo -archs "$binary" | tr -s ' ' | sed 's/^ //;s/ $//')"
+  if [[ "$actual_architectures" != "arm64" ]]; then
+    echo "error: binary contains unsupported architectures ($actual_architectures): $binary" >&2
+    return 1
+  fi
 }
 
 minimum_version_for_architecture() {
@@ -76,9 +82,8 @@ if [[ "$requires_native_execution" != "true" ]]; then
   exit 1
 fi
 architecture_priority_arm64="$(/usr/bin/plutil -extract 'LSArchitecturePriority.0' raw "$INFO_PLIST" 2>/dev/null || true)"
-architecture_priority_x86_64="$(/usr/bin/plutil -extract 'LSArchitecturePriority.1' raw "$INFO_PLIST" 2>/dev/null || true)"
-if [[ "$architecture_priority_arm64" != "arm64" || "$architecture_priority_x86_64" != "x86_64" ]]; then
-  echo "error: LSArchitecturePriority must prefer arm64 and retain x86_64 fallback" >&2
+if [[ "$architecture_priority_arm64" != "arm64" ]]; then
+  echo "error: LSArchitecturePriority must select arm64" >&2
   exit 1
 fi
 
@@ -127,7 +132,7 @@ if [[ "$DISTRIBUTION" == "github" ]]; then
       -e 's/.*\[Key\] (com\.apple\.security\.[^[:space:]]+).*/\1/p'
   )
 fi
-verify_universal_binary "$MAIN_BINARY"
+verify_required_architectures "$MAIN_BINARY"
 
 for architecture in "${REQUIRED_ARCHITECTURES[@]}"; do
   binary_minimum="$(minimum_version_for_architecture "$MAIN_BINARY" "$architecture")"
@@ -158,7 +163,7 @@ if [[ "$actual_sparkle_version" != "$EXPECTED_SPARKLE_VERSION" ]]; then
   echo "error: embedded Sparkle version must be $EXPECTED_SPARKLE_VERSION, got ${actual_sparkle_version:-<missing>}" >&2
   exit 1
 fi
-verify_universal_binary "$SPARKLE_BINARY"
+verify_required_architectures "$SPARKLE_BINARY"
 if ! /usr/bin/otool -L "$MAIN_BINARY" | /usr/bin/grep -Eq '@rpath/Sparkle\.framework/Versions/[^/[:space:]]+/Sparkle'; then
   echo "error: main executable does not link the embedded Sparkle.framework" >&2
   exit 1
@@ -167,7 +172,7 @@ fi
 verified_embedded_binaries=0
 while IFS= read -r -d '' candidate; do
   if /usr/bin/file -b "$candidate" | /usr/bin/grep -q 'Mach-O'; then
-    verify_universal_binary "$candidate"
+    verify_required_architectures "$candidate"
     verified_embedded_binaries=$((verified_embedded_binaries + 1))
   fi
 done < <(/usr/bin/find "$FRAMEWORKS_DIR" -type f -perm -111 -print0)
@@ -205,7 +210,7 @@ if [[ "$DISTRIBUTION" == "developer-id" ]]; then
 fi
 
 printf 'APP_BUNDLE_VERIFIED=%s\n' "$APP_PATH"
-printf 'APP_ARCHITECTURES=arm64 x86_64\n'
+printf 'APP_ARCHITECTURES=arm64\n'
 printf 'APP_MINIMUM_MACOS=%s\n' "$MINIMUM_SYSTEM_VERSION"
-printf 'EMBEDDED_UNIVERSAL_BINARIES=%s\n' "$verified_embedded_binaries"
+printf 'EMBEDDED_ARM64_BINARIES=%s\n' "$verified_embedded_binaries"
 printf 'APP_DISTRIBUTION=%s\n' "$DISTRIBUTION"

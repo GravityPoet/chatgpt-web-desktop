@@ -3,9 +3,10 @@
 ## Project
 
 - Repository: `GravityPoet/chatgpt-web-desktop`
-- GitHub remote: `git@github.com:GravityPoet/chatgpt-web-desktop.git`
+- GitHub remote: `https://github.com/GravityPoet/chatgpt-web-desktop.git`
 - Release branch: `main`
 - Package ecosystem: Swift Package Manager / macOS application
+- Current macOS support channel: Apple Silicon `arm64` only. Intel/x86_64 and Universal artifacts are not built or published by default.
 
 ## Versioning
 
@@ -18,9 +19,27 @@
 
 - Clean working tree except intentional release changes.
 - `swift/packaging/check-release-readiness.sh --github-secrets GravityPoet/chatgpt-web-desktop` for GitHub/self-signed distribution.
-- Local verification: `swift test --package-path swift --no-parallel -Xswiftc -strict-concurrency=complete`, source checks, universal app verification, DMG verification, and native smoke tests.
+- Local verification: `swift test --package-path swift --no-parallel -Xswiftc -strict-concurrency=complete`, source checks, native arm64 app verification, DMG verification, and native smoke tests.
 - GitHub Actions workflow: `.github/workflows/swift-macos-release.yml`, manually dispatched with the exact tag and `distribution=github` for local self-signing.
 - Sparkle is disabled for local self-signed releases; Sparkle requires Developer ID distribution.
+- GitHub branch/tag pushes use the configured SSH remote when available; if SSH
+  public-key authentication fails, use the authenticated HTTPS helper
+  `git -c credential.helper='!gh auth git-credential' push <https-url> <ref>`
+  without changing the repository remote.
+
+## ChatGPT Rust companion release
+
+- The same repository also ships the separate macOS `ChatGPT Rust` Tauri app.
+- Version sources: `tauri/package.json`, `tauri/package-lock.json`,
+  `tauri/src-tauri/Cargo.toml`, `tauri/src-tauri/Cargo.lock`, and
+  `tauri/src-tauri/tauri.conf.json`.
+- Rust releases use the disambiguated annotated tag
+  `chatgpt-rust-v<MAJOR.MINOR.PATCH>` because the historical `v0.2.x` tag
+  namespace belongs to ChatGPT Swift.
+- The current Rust macOS target is arm64 and macOS 14+; it is released as a
+  separately verified self-signed DMG from `tauri/packaging/make-signed-dmg.sh`.
+- Rust release assets are uploaded to a separate GitHub Release titled
+  `ChatGPT Rust <tag>`; they are not silently mixed into the Swift Release.
 
 ## Release commands
 
@@ -34,14 +53,34 @@ git push origin v<MAJOR.MINOR.PATCH>
 gh workflow run "Swift macOS Release" -f tag=v<MAJOR.MINOR.PATCH> -f distribution=github -f enable_sparkle=false -f draft=false -f prerelease=false
 ```
 
+For the Rust companion, run from the repository root after the exact source
+commit is fixed:
+
+```bash
+(cd tauri && npm ci)
+(cd tauri && cargo test --locked --all-targets)
+(cd tauri && npm run build:app)
+(cd tauri && ./packaging/make-signed-dmg.sh)
+git tag -a chatgpt-rust-v<MAJOR.MINOR.PATCH> -m "ChatGPT Rust <MAJOR.MINOR.PATCH>"
+git push origin chatgpt-rust-v<MAJOR.MINOR.PATCH>
+gh release create chatgpt-rust-v<MAJOR.MINOR.PATCH> \
+  tauri/dist/ChatGPT-Rust-<MAJOR.MINOR.PATCH>-arm64.dmg \
+  tauri/dist/ChatGPT-Rust-<MAJOR.MINOR.PATCH>-arm64.dmg.sha256 \
+  --title "ChatGPT Rust chatgpt-rust-v<MAJOR.MINOR.PATCH>" \
+  --notes-file <rust-notes-file>
+```
+
 ## Artifacts and verification
 
-- CI artifact: `swift/dist/ChatGPT Swift.dmg`
+- CI artifacts: `swift/dist/ChatGPT Swift.dmg` and `swift/dist/ChatGPT Swift.dmg.sha256`
 - Local artifacts, when generated: `swift/dist/ChatGPT Swift.zip` and `swift/dist/ChatGPT Swift.dmg`
-- Verify with `swift/packaging/verify-app-bundle.sh`, `hdiutil verify`, checksum generation, and `gh release view <tag>`.
-- Verify `LSRequiresNativeExecution=true` and `LSArchitecturePriority=[arm64,x86_64]` so Apple silicon launches natively while Intel remains supported.
+- Verify with `swift/packaging/verify-app-bundle.sh`, `hdiutil verify`, the
+  basename-only checksum generation/check, and `gh release view <tag>`.
+- Verify `LSRequiresNativeExecution=true` and `LSArchitecturePriority=[arm64]`; the current release channel publishes native Apple Silicon only and does not claim Intel/Universal support.
 - Local self-signed `spctl` rejection is expected; codesign integrity and the local/GitHub entitlement allowlist remain required.
 - Before publishing a macOS update, compare `codesign -dr -` from the mounted candidate DMG with the previous published DMG. A changed certificate leaf/designated requirement is an identity migration; publish one-time TCC reauthorization guidance and make no silent-continuity claim.
+- For Rust, verify the arm64 DMG with `hdiutil verify`, strict codesign, the
+  `local.chatgpt-rust.tauri` bundle ID, and the installed arm64 process/app gate.
 
 ## Rollback and fuse conditions
 
@@ -49,11 +88,15 @@ gh workflow run "Swift macOS Release" -f tag=v<MAJOR.MINOR.PATCH> -f distributio
 - After tag push: do not rewrite the tag; create a corrective commit and a new patch tag. A published release is never overwritten.
 - Stop if the target tag or release exists at a different commit, required credentials are unavailable, or any release gate fails.
 - If a draft release exists at the exact commit, rerun the same tag only; do not replace a published release.
+- If the Swift and Rust tags point to different commits, stop and rebuild both
+  companion artifacts from the exact intended source state before publishing.
 
 ## Failure ledger
 
 | Date | Version/Tag | Command | Error signature | Root cause | Fix | Prevention |
 | --- | --- | --- | --- | --- | --- | --- |
+| 2026-11-30 | chatgpt-rust-v0.2.1 pre-tag | `(cd tauri && cargo test --locked --all-targets)` | `could not find Cargo.toml in .../chatgpt-web-desktop/tauri` | The Tauri package's Cargo manifest is under `tauri/src-tauri/`, while the SOP command used the npm package directory as the Cargo working directory | Run `cargo test --locked --all-targets --manifest-path tauri/src-tauri/Cargo.toml`; keep `npm` commands in `tauri/` | Release commands must use the explicit `tauri/src-tauri/Cargo.toml` manifest path; do not assume the npm workspace root is the Cargo root |
+| 2026-11-30 | v0.2.8 arm64 pre-tag | `CHATGPT_SWIFT_KEEP_TRANSIENT_APP=1 ./packaging/make-app.sh` | `error: binary contains unsupported architectures (x86_64 arm64): .../Sparkle.framework/.../Sparkle` | SwiftPM resolved Sparkle 2.9.6 as the vendor's Universal macOS XCFramework slice even though the main app was built with `--arch arm64` | Thin only Mach-O files inside the staged Sparkle framework to arm64 before signing, then run the strict whole-bundle architecture verifier | An arm64 main executable is insufficient: verify every embedded executable and reject any extra architecture before DMG creation |
 | 2026-08-25 | v0.1.2 | `git ls-remote origin` | `Could not resolve hostname ssh.github.com` | Current sandbox network/DNS could not reach the SSH remote | Rerun network-dependent GitHub operations with approved external execution and verify the remote SHA afterward | Treat sandbox DNS failure as an execution-environment issue; do not infer repository or tag state from the failed read |
 | 2026-08-25 | v0.1.2 | `gh auth status` | `The token in default is invalid` | Local gh token is stale; SSH remote credentials may still be usable | Prefer authenticated repository remote or refresh gh auth before release API operations | Check both SSH push capability and gh API authentication before attempting a GitHub Release |
 | 2026-08-25 | v0.1.2 | `swift test --no-parallel -Xswiftc -strict-concurrency=complete` | `error opening .../.cache/clang/ModuleCache ... Operation not permitted` | The restricted execution sandbox blocked Swift's user-level compiler cache | Rerun the same release gate with approved external execution and retain the successful output | Keep Swift build/test gates outside the restricted cache boundary when the environment denies user cache writes |
@@ -85,7 +128,7 @@ gh workflow run "Swift macOS Release" -f tag=v<MAJOR.MINOR.PATCH> -f distributio
 | 2026-10-01 | v0.2.6 candidate | Local arm64 toolbar geometry | An intermediate wrapper-container experiment changed arm64 toolbar placement | AppKit's native stack layout already positions direct buttons correctly on arm64; only Intel needs the frame clamp | Keep direct buttons in the stack and compile the frame clamp under `arch(x86_64)`; retain dual-architecture CI validation | Scope AppKit compatibility shims to the architecture that exhibits the measurement defect and avoid changing the native arm64 layout path |
 | 2026-10-01 | v0.2.6 candidate | `ToolbarLayoutTests.testActualToolbarGeometryAcrossWindowWidthsAndStatuses` | Narrow 900px fixture still overflowed by 16px while the loading/status item used the previous 128px cap | The compact status label and Intel-compatible action metrics consumed the remaining titlebar width | Reduce the status maximum width to 112px; text remains middle-truncated and the loading/action controls stay inside the narrow fixture | Keep status width bounded by the narrowest supported toolbar and recheck loading/error/challenge states, not only the quiet page state |
 | 2026-10-01 | v0.2.6 candidate | GitHub Actions run `36816648768` | macOS 15 arm64/Intel UI tests reported native 30x31 button metrics and a small trailing titlebar coordinate inset | AppKit's platform intrinsic metrics are valid native behavior and did not indicate button overlap or functional interaction loss | Keep native button layout, bound the status width, and make geometry tests assert non-overlap plus bounded platform metric variants; bump the corrective release to v0.2.7 | Do not force undocumented AppKit intrinsic sizes in production; validate functional geometry invariants with explicit platform tolerance |
-| 2026-10-01 | v0.2.5 candidate | `git ls-remote origin refs/tags/v0.2.5` / `git push origin main` | `git@ssh.github.com: Permission denied (publickey)` | The configured SSH remote lost usable key authentication while the authenticated `gh` API session remained available | Use `gh auth setup-git` and a one-command HTTPS remote override for the authorized Git push; preserve the repository remote setting | Check SSH and `gh` auth separately before release writes; if SSH fails but `gh` is authenticated, use the bounded HTTPS helper path instead of retrying SSH |
+| 2026-10-01 | v0.2.5 candidate | `git ls-remote origin refs/tags/v0.2.5` / `git push origin main` | `SSH public-key authentication failed` | The configured SSH remote lost usable key authentication while the authenticated `gh` API session remained available | Use `gh auth setup-git` and a one-command HTTPS remote override for the authorized Git push; preserve the repository remote setting | Check SSH and `gh` auth separately before release writes; if SSH fails but `gh` is authenticated, use the bounded HTTPS helper path instead of retrying SSH |
 | 2026-10-01 | v0.2.1 candidate | `swift test --arch x86_64 --filter BrowserNavigationNoticeIntegrationTests.testCredentialAndHTTPFailuresAreDistinctAndRedacted` on the local Apple Silicon host | `The bundle “ChatGPTSwiftWebIntegrationTests” couldn’t be loaded because it doesn’t contain a version for the current architecture` | The local host cannot execute the x86_64 test bundle without Intel execution support | Use the repository's Intel GitHub runner as the authoritative x86_64 runtime gate and retain the local probe as an explicit limitation | Check host architecture/runtime support before treating local cross-architecture test attempts as evidence |
 | 2026-10-01 | v0.2.1 candidate | `gh run view 36808561928 --repo GravityPoet/chatgpt-web-desktop --json status,conclusion,jobs` | `TLS handshake timeout` while querying the GitHub Actions run | The API observation request timed out; the run state was later retrieved successfully without restarting the run | Retry the read once after a bounded delay and preserve the run ID; never infer workflow failure or start a duplicate mutation from a transport timeout | Keep GitHub transport failures separate from workflow conclusions and use the exact run ID for recovery |
 | 2026-10-01 | v0.2.7 | `shasum -a 256 -c tag.sha256` in a temporary download directory | `ChatGPT.Swift.dmg: FAILED open or read` because the downloaded file was named `tag.dmg` | The checksum correctly records the public asset basename while the verification wrapper used an arbitrary local filename | Recreated the downloaded file under `ChatGPT.Swift.dmg` and reran `shasum -c` successfully | Preserve the public asset basename when downloading checksum pairs; verify both tag and latest URLs with the exact attached filename |

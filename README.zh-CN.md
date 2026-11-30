@@ -4,12 +4,12 @@
 
 <p align="center">
   <strong>在 2.7 MB 原生桌面 App 中直接使用 ChatGPT Web 可见的模型与思考设置。</strong><br>
-  <em>把网页端模型选择器和思考控制保留在复杂代码与深度研究工作流中 — 封装在轻量、隐私隔离的原生 macOS 窗口中（macOS 12+ 通用架构）。</em>
+  <em>把网页端模型选择器和思考控制保留在复杂代码与深度研究工作流中 — 封装在轻量、隐私隔离的原生 Apple Silicon macOS 窗口中（macOS 12+ arm64）。</em>
 </p>
 
 <p align="center">
   <a href="https://github.com/GravityPoet/chatgpt-web-desktop/releases/latest"><img src="https://img.shields.io/github/v/release/GravityPoet/chatgpt-web-desktop?label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC&color=007AFF" alt="最新版本"></a>
-  <a href="https://github.com/GravityPoet/chatgpt-web-desktop/releases/latest"><img src="https://img.shields.io/badge/macOS-12.0%2B%20Universal-34C759" alt="macOS 12+ 通用架构"></a>
+  <a href="https://github.com/GravityPoet/chatgpt-web-desktop/releases/latest"><img src="https://img.shields.io/badge/macOS-12.0%2B%20arm64-34C759" alt="macOS 12+ arm64"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/%E5%BC%80%E6%BA%90%E5%8D%8F%E8%AE%AE-MIT-blue.svg" alt="开源协议: MIT"></a>
 </p>
 
@@ -34,7 +34,7 @@
 | **思考强度控制** | 官方客户端展示的可见控制项可能不同 | **直接使用网页控制**：使用 ChatGPT Web 当前公开的模型与思考设置 |
 | **网页模型同步** | 网页版新控制项延迟或缺失 | **直接使用**账号当前可见的网页模型选择器与工具 |
 | **系统兼容门槛** | 官方 App 强制要求 macOS 14+ Sonoma | **原生支持 macOS 12.0+**（Monterey, Ventura, Sonoma, Sequoia） |
-| **安装包与体积** | 常见 Electron 封装动辄 150 MB+ | **~2.7 MB DMG**（Swift 原生通用架构，支持 Intel 与 Apple Silicon） |
+| **安装包与体积** | 常见 Electron 封装动辄 150 MB+ | **~2.7 MB DMG**（Swift 原生 arm64，适配 Apple Silicon） |
 | **工作流专注度** | 淹没在 50+ 浏览器标签页中 | **独立 Dock 图标**、自动记忆窗口位置、单实例防重复开启 |
 | **上下文快速输入** | 从备忘录手动复制粘贴文本 | **一键读取 Apple Notes 备忘录**（快捷键 `Cmd+Option+N`） |
 | **长回答进度感知** | 必须频繁切回标签页查看是否生成完毕 | **后台完成通知**：AI 生成完毕后自动发送 macOS 原生通知 |
@@ -48,7 +48,7 @@
 使用 ChatGPT Web 当前公开的模型选择器和思考设置；本壳不会额外替换或隐藏网页端控制项，也不会自行进行模型路由。请求离开应用后，服务端的路由、额度和限制不由本项目保证。
 
 ### 2. ChatGPT Web + 2.7 MB 轻量原生桌面
-无需忍受浏览器杂乱的标签页，直接在原生 macOS 窗口中使用账号当前可用的网页模型、工具和思考设置。基于 AppKit + WKWebView 构建，体积约 2.7 MB，兼容 macOS 12+（Apple Silicon 与 Intel）。
+无需忍受浏览器杂乱的标签页，直接在原生 macOS 窗口中使用账号当前可用的网页模型、工具和思考设置。基于 AppKit + WKWebView 构建，体积约 2.7 MB，兼容 macOS 12+ Apple Silicon arm64。
 
 ### 3. 深度融入 macOS 工作流的原生集成
 - **Apple Notes 一键导入（`Cmd+Option+N`）**：在备忘录选中内容后，一键自动提取标题与正文填入 ChatGPT 输入框，免去繁琐复制粘贴。
@@ -63,7 +63,7 @@
 
 ## 极简上手（60 秒搞定）
 
-> **前置要求**：macOS 12.0+（Apple Silicon 或 Intel Mac），以及有效的 ChatGPT 账号。
+> **前置要求**：Apple Silicon arm64 Mac、macOS 12.0+，以及有效的 ChatGPT 账号。
 
 ### 方式一：直接下载安装包（推荐）
 
@@ -81,7 +81,7 @@ cd chatgpt-web-desktop/swift
 ./packaging/make-app.sh
 ```
 
-构建好的通用架构应用位于 `dist/ChatGPT Swift.zip`。
+构建好的 arm64 应用位于 `dist/ChatGPT Swift.zip`。
 
 ## 适用人群与场景
 
@@ -92,7 +92,7 @@ cd chatgpt-web-desktop/swift
 
 ## 仓库内实现路线
 
-- **`swift/`（macOS 主力推荐）**：基于 AppKit + WKWebView 的原生 macOS 封装，提供 `arm64 + x86_64` 通用二进制产物（推荐 Mac 用户直接使用）。
+- **`swift/`（macOS 主力推荐）**：基于 AppKit + WKWebView 的原生 macOS 封装，当前发布提供 Apple Silicon `arm64` 产物（推荐 Apple Silicon Mac 用户直接使用）。
 - **`tauri/`（跨平台）**：基于 Rust + Tauri v2 的轻量跨平台桌面封装；当前打包的 macOS Profile 隔离路径要求 macOS 14+，Windows/Linux 路径需要各自目标环境验收。
 - **`cloak/`（多账号隔离）**：面向多账号用户的独立启动器，通过每账号隔离的 Chromium Profile、指纹种子与出口时区推导实现账号环境隔离。
 

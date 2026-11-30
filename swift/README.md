@@ -1,8 +1,8 @@
 # ChatGPT Swift
 
-原生 macOS AppKit + WKWebView 的 ChatGPT 网页壳，把 ChatGPT Web 放进独立 macOS 桌面窗口，并保留独立 WebView 账号空间、macOS 12 兼容、网页优先的模型 / 工具体验、下载桥、诊断和隐私控制；默认交付同时支持 Apple Silicon 与 Intel 的 universal App，也用于和 Tauri/Rust 版并排对比。
+原生 macOS AppKit + WKWebView 的 ChatGPT 网页壳，把 ChatGPT Web 放进独立 macOS 桌面窗口，并保留独立 WebView 账号空间、macOS 12 兼容、网页优先的模型 / 工具体验、下载桥、诊断和隐私控制；当前发布渠道提供原生 Apple Silicon arm64 App，也用于和 Tauri/Rust 版并排对比。
 
-OpenAI 已在 2026 年 7 月 9 日推出把 Chat、Work 和 Codex 合并到一起的新桌面 App，旧版 macOS App 保留为 ChatGPT Classic；官方公布的 macOS 要求现为 macOS 14+，同时支持 Apple Silicon 与 Intel，而本项目的 Swift 版仍支持 macOS 12+。本项目不以替代官方 App 为目标，而是提供一个轻量、可审计、独立 profile、可在旧 macOS 上运行的 Web 端桌面壳。参考：[ChatGPT 发布说明](https://help.openai.com/en/articles/6825453-chatgpt-release-notes)、[macOS 系统要求](https://help.openai.com/en/articles/9395554-what-are-the-system-requirements-for-the-chatgpt-macos-app)。
+OpenAI 已在 2026 年 7 月 9 日推出把 Chat、Work 和 Codex 合并到一起的新桌面 App，旧版 macOS App 保留为 ChatGPT Classic；官方公布的 macOS 要求现为 macOS 14+，而本项目当前发布渠道专注原生 Apple Silicon arm64，同时保留 macOS 12+ 的系统兼容目标。本项目不以替代官方 App 为目标，而是提供一个轻量、可审计、独立 profile、可在旧 macOS 上运行的 Web 端桌面壳。参考：[ChatGPT 发布说明](https://help.openai.com/en/articles/6825453-chatgpt-release-notes)、[macOS 系统要求](https://help.openai.com/en/articles/9395554-what-are-the-system-requirements-for-the-chatgpt-macos-app)。
 
 ## 特点
 
@@ -53,7 +53,7 @@ OpenAI 已在 2026 年 7 月 9 日推出把 Chat、Work 和 Codex 合并到一�
 dist/ChatGPT Swift.zip
 ```
 
-打包脚本会显式为 `arm64` 和 `x86_64` 构建并合并 universal 主程序，验证两个 slice 的最低系统版本均为 macOS 12.0，并检查精确的 Sparkle 2.9.6 内嵌可执行文件也包含两种架构。默认继续使用本机统一的 `ChatGPT Rust Local Code Signing` 自签名证书；签名身份可通过 `CHATGPT_SWIFT_CODESIGN_IDENTITY` 覆盖。
+打包脚本会显式构建原生 `arm64` 主程序，验证最低系统版本为 macOS 12.0，并检查精确的 Sparkle 2.9.6 内嵌可执行文件为 arm64。当前发布不提供 Intel/Universal 产物。默认继续使用本机统一的 `ChatGPT Rust Local Code Signing` 自签名证书；签名身份可通过 `CHATGPT_SWIFT_CODESIGN_IDENTITY` 覆盖。
 
 低层 App 仅在 DMG、安装或调试流程存活，并在退出时物理删除；`.build` 中的 Sparkle Helper 属于依赖组件，不单独删除，只通过构建根索引隔离。不要提交 `.build/`、`dist/`、`.app`、`.dmg` 或 cookie/session 导出文件。
 
@@ -136,13 +136,13 @@ Sparkle 自动更新需要 HTTPS 托管 `appcast.xml` 和 DMG、Sparkle EdDSA �
 
 仓库提供手动触发的 GitHub Actions workflow：`.github/workflows/swift-macos-release.yml`。它会：
 
-- 在固定的 macOS 15 arm64 runner 上使用 Xcode 16.4 构建发布；发布 job 之前会先在真正的 `macos-15-intel` x86_64 runner 上执行 build、测试和 native Intel smoke gate，Intel job 只做临时本地签名验证，不生成或发布第二份 release 资产
+- 在固定的 macOS 15 arm64 runner 上使用 Xcode 16.4 构建发布；当前渠道只验收和发布原生 arm64，不生成或发布 Intel/Universal 资产
 - 校验 `v<major>.<minor>.<patch>` tag，并把 tag 版本和 GitHub run id 写入实际 App 的 `CFBundleShortVersionString` / `CFBundleVersion`
 - 在打包前运行 `swift test` 和真实 App 启动/render smoke；任一失败都会停止发布
 - 新 release tag 固定指向本次 `GITHUB_SHA`；只允许同一提交重跑 draft，已发布 release 不会被静默覆盖
 - 默认用本地自签名构建 GitHub Release DMG，不需要 Apple Developer 账号
-- CI 会验收 DMG 内 App 的 `arm64+x86_64`、两个 slice 的 macOS 12.0 deployment target 及完整 codesign；本机 `make-app.sh` 另行生成并验收 ZIP，安装脚本验收替换、回滚、启动和 Spotlight/LaunchServices 唯一性
-- Universal App 声明 `LSRequiresNativeExecution=true` 并优先选择 `arm64`，避免 Apple silicon 机器误走 Rosetta；Intel 仍保留 `x86_64` 原生 slice
+- CI 会验收 DMG 内 App 的 `arm64`、macOS 12.0 deployment target 及完整 codesign；本机 `make-app.sh` 另行生成并验收 ZIP，安装脚本验收替换、回滚、启动和 Spotlight/LaunchServices 唯一性
+- arm64 App 声明 `LSRequiresNativeExecution=true` 并选择 `arm64`；Intel/Universal 不属于当前发布渠道
 - CI 自签名使用 runner 临时钥匙串，并在构建成功或失败后恢复原用户钥匙串搜索列表，避免本地模拟 CI 污染后续签名
 - 如果选择 `distribution=developer-id`，才导入 Developer ID Application `.p12`、notarize 并 staple DMG
 - 如果开启 `enable_sparkle=true`，必须同时选择 `distribution=developer-id`，才构建带 Sparkle feed/key 的 DMG，并生成带 EdDSA 签名的 `appcast.xml`

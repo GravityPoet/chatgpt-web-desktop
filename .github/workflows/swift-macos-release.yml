@@ -44,53 +44,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  intel-validation:
-    name: Validate Swift app on Intel
-    runs-on: macos-15-intel
-    permissions:
-      contents: read
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
-    defaults:
-      run:
-        working-directory: swift
-
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Record Intel runner and toolchain
-        run: |
-          uname -a
-          uname -m
-          sw_vers
-          xcode-select -p
-          xcodebuild -version
-          swift --version
-          xcrun --sdk macosx --show-sdk-version
-          test "$(uname -m)" = "x86_64"
-          test -d "$DEVELOPER_DIR"
-          xcodebuild -version | grep -q '^Xcode 16\.4'
-
-      - name: Build Intel release configuration
-        run: swift build -c release --arch x86_64
-
-      - name: Run Intel Swift tests
-        run: swift test --arch x86_64
-
-      - name: Run Intel strict-concurrency tests
-        run: swift test --arch x86_64 -Xswiftc -strict-concurrency=complete
-
-      - name: Smoke-test the native Intel app slice
-        env:
-          CHATGPT_SWIFT_SMOKE_ARCH: x86_64
-        run: ./script/build_and_run.sh --verify
-
   release:
     name: Build and publish Swift macOS app
-    needs: intel-validation
     runs-on: macos-15
     permissions:
       contents: write
@@ -207,9 +162,6 @@ jobs:
       - name: Smoke-test the real app bundle
         run: ./script/build_and_run.sh --verify
 
-      - name: Smoke-test the universal Intel slice through Rosetta
-        run: ./script/build_and_run.sh --verify-x86_64
-
       - name: Import Developer ID certificate
         if: ${{ inputs.distribution == 'developer-id' }}
         env:
@@ -298,6 +250,10 @@ jobs:
           cleanup_verify_mount
           trap - EXIT
 
+          shasum -a 256 "$dmg_path" > "${dmg_path}.sha256"
+          test -s "${dmg_path}.sha256"
+          (cd "$(dirname "$dmg_path")" && shasum -a 256 -c "$(basename "$dmg_path").sha256")
+
       - name: Publish GitHub release assets
         env:
           GH_TOKEN: ${{ github.token }}
@@ -307,9 +263,10 @@ jobs:
           PRERELEASE: ${{ inputs.prerelease }}
         run: |
           dmg_path="dist/ChatGPT Swift.dmg"
+          checksum_path="${dmg_path}.sha256"
           appcast_path="dist/sparkle-appcast/appcast.xml"
           title="ChatGPT Swift $TAG"
-          assets=("$dmg_path")
+          assets=("$dmg_path" "$checksum_path")
           if [[ "$ENABLE_SPARKLE" == "true" ]]; then
             assets+=("$appcast_path")
           fi
