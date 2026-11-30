@@ -14,6 +14,9 @@
 - Tag format: annotated `vMAJOR.MINOR.PATCH`
 - Release type: stable GitHub Release unless the workflow input selects draft/prerelease
 - Release notes: GitHub generated notes plus customer-facing bilingual verification when manually edited
+- The pushed `v0.2.8` tag is retained as an un-published failed-CI candidate; the
+  customer Swift correction is released as `v0.2.9` after the hosted macOS 15
+  WebKit/AppKit compatibility fixes.
 
 ## Preconditions
 
@@ -91,13 +94,17 @@ gh release create chatgpt-rust-v<MAJOR.MINOR.PATCH> \
 - After tag push: do not rewrite the tag; create a corrective commit and a new patch tag. A published release is never overwritten.
 - Stop if the target tag or release exists at a different commit, required credentials are unavailable, or any release gate fails.
 - If a draft release exists at the exact commit, rerun the same tag only; do not replace a published release.
-- If the Swift and Rust tags point to different commits, stop and rebuild both
-  companion artifacts from the exact intended source state before publishing.
+- Swift and Rust use independently verified tags/releases. Their tags may point
+  to different commits when one product needs a product-specific corrective
+  patch; stop only when an artifact's source SHA does not match its own tag, or
+  when a synchronized companion commit was explicitly intended.
 
 ## Failure ledger
 
 | Date | Version/Tag | Command | Error signature | Root cause | Fix | Prevention |
 | --- | --- | --- | --- | --- | --- | --- |
+| 2026-12-01 | v0.2.8 hosted workflow `46503575247` | `swift test` on `macos-15` | `BrowserPageScriptIntegrationTests.testWorkComposerSurfaceFixOnlyAddsVisibleBoundary` returned `XCTUnwrap failed` for `positionVisibility`; `ToolbarLayoutTests.testActualToolbarGeometryAcrossWindowWidthsAndStatuses` measured `242.0 > 240.0` | The Work composer test read a newer CSS computed-style property as a Swift string even when the hosted WebKit did not expose it; AppKit's native profile button expanded 2 points beyond the 240-point constraint on the hosted runner | Guard the assertion with a capability check and lower the production profile-button cap to 238 so the hosted native metric remains within the 240-point contract; bump the customer Swift target to `v0.2.9` without moving `v0.2.8` | Release UI tests must gate optional WebKit CSS properties with `CSS.supports`; AppKit toolbar constraints need margin for documented native intrinsic metrics and a fresh hosted run before tagging |
+| 2026-12-01 | chatgpt-rust-v0.2.2 / Swift latest URL audit | `gh release list` after Rust release | Rust `chatgpt-rust-v0.2.2` temporarily became `latest`, while the repository README's `latest/download/ChatGPT.Swift.dmg` URL targets a Swift-only asset | GitHub's latest-release metadata follows release metadata/creation order across the shared repository, while Swift and Rust are separate releases | Publish the corrected Swift stable release and explicitly verify/set it as `latest`; verify both the exact tag URL and the repository latest endpoint with the Swift asset allowlist | Multi-product repositories must audit `latest` after every release and use explicit product/tag URLs when a product's asset names are not shared |
 | 2026-12-01 | chatgpt-rust-v0.2.1 pre-tag | `npm run install:local` | `local.chatgpt-rust.tauri is not unique ... tauri/dist/ChatGPT Rust.app` | The Rust installer removed the generated `target` bundle but not the generated `dist` app left by the DMG builder | Remove only the generated `tauri/dist/ChatGPT Rust.app` from LaunchServices and disk before/after installing the canonical `/Applications` app; bump the customer Rust candidate to `0.2.2` and keep `chatgpt-rust-v0.2.1` un-published | Generated app bundles in repository `dist` directories must be treated as staging artifacts and excluded before the uniqueness gate |
 | 2026-12-01 | v0.2.8 / chatgpt-rust-v0.2.1 tag push | `git push ... refs/tags/...` | `隐私保护已拦截 pre-push` with historical commit fixture paths | The privacy hook's new-tag ancestry probe used stale tracking ancestry while validating a tag push | Refresh `refs/remotes/origin/main` and retry the exact tag push through the configured remote name; no history rewrite or hook bypass was used | For new tags, refresh tracking refs immediately before push and preserve the privacy hook; never use `--no-verify` |
 | 2026-11-30 | chatgpt-rust-v0.2.1 pre-tag | `(cd tauri && cargo test --locked --all-targets)` | `could not find Cargo.toml in .../chatgpt-web-desktop/tauri` | The Tauri package's Cargo manifest is under `tauri/src-tauri/`, while the SOP command used the npm package directory as the Cargo working directory | Run `cargo test --locked --all-targets --manifest-path tauri/src-tauri/Cargo.toml`; keep `npm` commands in `tauri/` | Release commands must use the explicit `tauri/src-tauri/Cargo.toml` manifest path; do not assume the npm workspace root is the Cargo root |

@@ -296,7 +296,7 @@ extension BrowserWindowController {
         button.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
             button.widthAnchor.constraint(greaterThanOrEqualToConstant: 44),
-            button.widthAnchor.constraint(lessThanOrEqualToConstant: isQuickWindow ? 100 : 240),
+            button.widthAnchor.constraint(lessThanOrEqualToConstant: isQuickWindow ? 100 : 238),
             button.heightAnchor.constraint(equalToConstant: 32)
         ])
 

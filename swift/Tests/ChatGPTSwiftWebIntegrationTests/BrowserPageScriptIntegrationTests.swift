@@ -240,9 +240,18 @@ final class BrowserPageScriptIntegrationTests: XCTestCase {
         XCTAssertEqual(report["height"] as? String, "130px")
         XCTAssertEqual(report["width"] as? String, "545px")
         XCTAssertEqual(try stringResult("getComputedStyle(document.querySelector('#editor-row')).overflow", in: harness.webView), "visible")
-        XCTAssertEqual(try stringResult("getComputedStyle(document.querySelector('#editor')).positionVisibility", in: harness.webView), "always")
-        XCTAssertEqual(try stringResult("getComputedStyle(document.querySelector('#shell')).positionVisibility", in: harness.webView), "always")
-        XCTAssertEqual(try stringResult("getComputedStyle(document.querySelector('#deep-wrapper-12')).positionVisibility", in: harness.webView), "always")
+        // `position-visibility` is a newer WebKit property. The release workflow
+        // also runs on macOS 15, where CSS.supports correctly reports it as
+        // unavailable; do not turn that platform capability difference into a
+        // JavaScript `undefined` result or a false test failure.
+        let supportsPositionVisibility = try stringResult("String(typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports('position-visibility', 'always'))", in: harness.webView)
+        if supportsPositionVisibility == "true" {
+            XCTAssertEqual(try stringResult("getComputedStyle(document.querySelector('#editor')).getPropertyValue('position-visibility')", in: harness.webView), "always")
+            XCTAssertEqual(try stringResult("getComputedStyle(document.querySelector('#shell')).getPropertyValue('position-visibility')", in: harness.webView), "always")
+            XCTAssertEqual(try stringResult("getComputedStyle(document.querySelector('#deep-wrapper-12')).getPropertyValue('position-visibility')", in: harness.webView), "always")
+        } else {
+            XCTAssertEqual(supportsPositionVisibility, "false")
+        }
     }
 
     func testComposerLayoutShowsLongRoleTextboxAndKeepsItScrollable() throws {
