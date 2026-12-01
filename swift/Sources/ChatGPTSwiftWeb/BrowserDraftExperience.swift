@@ -133,6 +133,7 @@ extension BrowserWindowController {
         });
       };
       const post = payload => { if (blocked()) return; try { window.webkit.messageHandlers.promptDraft.postMessage(payload); } catch (_) {} };
+      const currentComposer = () => composer?.isConnected ? composer : document.getElementById('prompt-textarea') || document.querySelector(selector);
       const focusIfIdle = () => {
         if (state.autofocus && !workModeActive() && composer && (!document.activeElement || document.activeElement === document.body)) composer.focus({preventScroll:true});
       };
@@ -153,7 +154,7 @@ extension BrowserWindowController {
         post({action:'save',text,path:input.path});
       };
       const onInput = event => {
-        if (!state.enabled || composing) return;
+        if (!state.enabled || composing || event.isComposing) return;
         const target = event.target instanceof Element ? event.target.closest(selector) : null;
         if (!target) return;
         composer = target;
@@ -194,6 +195,8 @@ extension BrowserWindowController {
         const target=event.target===document ? document.scrollingElement : event.target;
         if (!main?.isConnected) main=document.querySelector('main');
         if (!(target instanceof Element) || main && !main.contains(target) && !target.contains(main)) return;
+        const editor=currentComposer();
+        if (editor && (editor.contains(target) || target.closest('form')?.contains(editor))) return;
         scrollTarget=target; clearTimeout(scrollTimer); scrollTimer=setTimeout(pageState,350);
       },{capture:true,passive:true});
       window.addEventListener('pagehide',pageState);
@@ -204,7 +207,7 @@ extension BrowserWindowController {
           if(state.path!==options.path) {flush();scrollTarget=document.scrollingElement;}
           state=options; attach(); focusIfIdle();
         },
-        snapshot:() => ({path:location.pathname,text:textOf(composer)}),
+        snapshot:() => ({path:location.pathname,text:textOf(currentComposer())}),
         clear:() => {clearTimeout(timer);pendingInput=null;},
         flush,pageState
       };

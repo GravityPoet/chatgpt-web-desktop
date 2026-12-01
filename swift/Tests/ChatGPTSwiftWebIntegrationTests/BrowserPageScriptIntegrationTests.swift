@@ -274,19 +274,20 @@ final class BrowserPageScriptIntegrationTests: XCTestCase {
         let layout = try dictionaryResult("""
         (() => {
           const editor=document.querySelector('[role="textbox"]');
-          const parents=[]; for(let n=editor.parentElement;n&&parents.length<3;n=n.parentElement){const r=n.getBoundingClientRect();parents.push([r.height,getComputedStyle(n).overflowY]);}
+          const parents=[document.querySelector('#row'),document.querySelector('#shell')].map(n=>[n.getBoundingClientRect().height,getComputedStyle(n).overflowY]);
           const r=editor.getBoundingClientRect();
           const track=document.querySelector('#chatgpt-swift-composer-scrollbar'), thumb=track?.firstElementChild;
           return {text:editor.textContent.length,height:r.height,scrollHeight:editor.scrollHeight,scrollTop:editor.scrollTop,
             editorRight:r.right,shellRight:document.querySelector('#shell').getBoundingClientRect().right,
             scrollbarRight:track?.getBoundingClientRect().right ?? -1,scrollbarWidth:track?.getBoundingClientRect().width ?? 0,thumbHeight:thumb?.getBoundingClientRect().height ?? 0,scrollbarTrackColor:track ? getComputedStyle(track).backgroundColor : '',
-            overflowY:getComputedStyle(editor).overflowY,parents};
+            overflowY:getComputedStyle(editor).overflowY,parents, pageStyle:document.body.style.cssText};
         })()
         """, in: harness.webView)
         XCTAssertEqual(layout["text"] as? Int, text.count)
         XCTAssertGreaterThan(layout["height"] as? Double ?? 0, 26)
         XCTAssertLessThanOrEqual(layout["height"] as? Double ?? 999, 220)
         XCTAssertEqual(layout["overflowY"] as? String, "auto")
+        XCTAssertEqual(layout["pageStyle"] as? String, "", "The editor must not resize the page to the height of the draft")
         XCTAssertGreaterThan(layout["scrollHeight"] as? Double ?? 0, layout["height"] as? Double ?? 0)
         XCTAssertEqual(layout["editorRight"] as? Double ?? -1, layout["shellRight"] as? Double ?? -2, accuracy: 1)
         XCTAssertEqual(layout["scrollbarRight"] as? Double ?? -1, layout["shellRight"] as? Double ?? -2, accuracy: 10)
@@ -319,6 +320,67 @@ final class BrowserPageScriptIntegrationTests: XCTestCase {
         XCTAssertEqual(restored["parentHeight"] as? Double ?? -1, 26.0, accuracy: 1)
     }
 
+    func testComposerLayoutKeepsSecondChineseLineVisibleInsideDeepWrappers() throws {
+        let harness = try makeHarness(sink: ScriptMessageSink(expectations: [:]), html: Self.twoLineChineseComposerHTML, includeComposerLayoutFix: true)
+        defer { harness.close() }
+        wait(for: [harness.navigationExpectation], timeout: 3)
+
+        let text = "春天在窗台种了一盆薄荷，过了几天，第二片叶子也慢慢展开了。"
+        let literal = try XCTUnwrap(String(data: try XCTUnwrap(JSONEncoder().encode(text)), encoding: .utf8))
+        _ = try stringResult("(() => { const editor=document.querySelector('[role=\"textbox\"]'); editor.textContent=\(literal); editor.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText'})); return 'ok'; })()", in: harness.webView)
+        settle(0.5)
+
+        let layout = try dictionaryResult("""
+        (() => {
+          const editor=document.querySelector('[role="textbox"]');
+          const range=document.createRange(); range.selectNodeContents(editor);
+          const rects=[...range.getClientRects()].filter(r=>r.width>0 && r.height>0);
+          const footer=document.querySelector('footer').getBoundingClientRect();
+          let top=0, bottom=footer.top;
+          for(let n=editor;n && n!==document.body;n=n.parentElement){
+            const s=getComputedStyle(n),r=n.getBoundingClientRect();
+            if(s.display!=='contents' && s.overflowY!=='visible'){top=Math.max(top,r.top);bottom=Math.min(bottom,r.bottom);}
+          }
+          const buttons=[...document.querySelectorAll('footer button')];
+          return {lines:new Set(rects.map(r=>Math.round(r.top))).size, visible:rects.every(r=>r.top>=top-1 && r.bottom<=bottom+1),
+            text:editor.textContent, footerClickable:buttons.length===2 && buttons.every(b=>{const r=b.getBoundingClientRect();return b.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));}),
+            pageOverflow:getComputedStyle(document.querySelector('main')).overflowY};
+        })()
+        """, in: harness.webView)
+        XCTAssertEqual(layout["text"] as? String, text)
+        XCTAssertEqual(layout["lines"] as? Int, 2)
+        XCTAssertEqual(layout["visible"] as? Bool, true, "Both complete glyph rows must fit above the toolbar and inside the clipping ancestors")
+        XCTAssertEqual(layout["footerClickable"] as? Bool, true)
+        XCTAssertEqual(layout["pageOverflow"] as? String, "auto")
+    }
+
+    func testComposerReflowsWithoutTypingAndDoesNotJumpToEndWhenEditingEarlierText() throws {
+        let harness = try makeHarness(sink: ScriptMessageSink(expectations: [:]), html: Self.twoLineChineseComposerHTML, includeComposerLayoutFix: true)
+        defer { harness.close() }
+        wait(for: [harness.navigationExpectation], timeout: 3)
+        let view = harness.webView
+        _ = try stringResult("var box=document.querySelector('form'), ed=document.querySelector('#prompt-textarea'); ed.textContent='窗外的风很轻。'.repeat(10); ed.dispatchEvent(new Event('input',{bubbles:true})); 'ok'", in: view)
+        settle(0.3)
+        let before = try dictionaryResult("({w:ed.clientWidth,h:ed.clientHeight})", in: view)
+        _ = try stringResult("box.style.width='170px'; 'narrow'", in: view)
+        settle(0.4)
+        let narrow = try dictionaryResult("({w:ed.clientWidth,h:ed.clientHeight, fits:ed.getBoundingClientRect().right <= box.getBoundingClientRect().right})", in: view)
+        XCTAssertLessThan(try XCTUnwrap(narrow["w"] as? Int), try XCTUnwrap(before["w"] as? Int))
+        XCTAssertGreaterThan(try XCTUnwrap(narrow["h"] as? Int), try XCTUnwrap(before["h"] as? Int))
+        XCTAssertEqual(narrow["fits"] as? Bool, true)
+
+        _ = try stringResult("ed.textContent='这是一段用于检查长草稿滚动的文字。'.repeat(90); ed.dispatchEvent(new Event('input',{bubbles:true})); 'long'", in: view)
+        settle(0.3)
+        _ = try stringResult("ed.focus(); getSelection().collapse(ed.firstChild,1); ed.scrollTop=0; document.execCommand('insertText',false,'新'); 'edited'", in: view)
+        settle(0.3)
+        let edit = try dictionaryResult("({top:ed.scrollTop, viewport:ed.clientHeight, total:ed.scrollHeight, caret:getSelection().focusOffset, focused:document.activeElement===ed, pageOverflow:getComputedStyle(document.querySelector('main')).overflowY})", in: view)
+        XCTAssertGreaterThan(try XCTUnwrap(edit["total"] as? Int), try XCTUnwrap(edit["viewport"] as? Int))
+        XCTAssertLessThanOrEqual(try XCTUnwrap(edit["top"] as? Double), 26, "Editing the first line must not scroll to the end")
+        XCTAssertEqual(edit["caret"] as? Int, 2)
+        XCTAssertEqual(edit["focused"] as? Bool, true)
+        XCTAssertEqual(edit["pageOverflow"] as? String, "auto")
+    }
+
     func testEmptyDecoratedComposerRemainsCompact() throws {
         let harness = try makeHarness(sink: ScriptMessageSink(expectations: [:]), html: Self.emptyDecoratedComposerHTML, includeComposerLayoutFix: true)
         defer { harness.close() }
@@ -336,6 +398,61 @@ final class BrowserPageScriptIntegrationTests: XCTestCase {
         XCTAssertEqual(report["height"] as? Double ?? -1, 26.0, accuracy: 1)
         XCTAssertEqual(report["parentHeight"] as? Double ?? -1, 26.0, accuracy: 1)
         XCTAssertEqual(report["indicator"] as? Bool, false)
+    }
+
+    func testTextareaWrappedByShortScrollportAndClearPreserveViewportAndControls() throws {
+        let html = """
+        <html><body><main style="height:380px;overflow:auto"><form style="width:280px">
+        <div style="height:35px;overflow:hidden"><textarea id="prompt-textarea" style="width:100%;height:76px;box-sizing:border-box;font:16px/24px sans-serif"></textarea></div>
+        <button type="button" data-testid="send-button">发送</button></form></main></body></html>
+        """
+        let harness = try makeHarness(sink: ScriptMessageSink(expectations: [:]), html: html, includeComposerLayoutFix: true)
+        defer { harness.close() }
+        wait(for: [harness.navigationExpectation], timeout: 3)
+        _ = try stringResult(#"var e=document.querySelector('textarea'); e.value='第一行\n第二行'; e.dispatchEvent(new Event('input',{bubbles:true})); 'ready'"#, in: harness.webView)
+        settle(0.2)
+        let state = try dictionaryResult("({clip:e.parentElement.clientHeight, editor:e.offsetHeight, text:e.scrollHeight, visible:e.clientHeight, control:document.querySelector('button').getBoundingClientRect().top>=e.getBoundingClientRect().bottom-1})", in: harness.webView)
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(state["clip"] as? Int), try XCTUnwrap(state["editor"] as? Int))
+        XCTAssertLessThanOrEqual(try XCTUnwrap(state["text"] as? Int), try XCTUnwrap(state["visible"] as? Int) + 1)
+        XCTAssertEqual(state["control"] as? Bool, true)
+        _ = try stringResult("e.value=''; e.dispatchEvent(new Event('input',{bubbles:true})); 'cleared'", in: harness.webView)
+        settle(0.2)
+        XCTAssertEqual(try stringResult("getComputedStyle(e.parentElement).height + ':' + getComputedStyle(e).height", in: harness.webView), "35px:76px")
+    }
+
+    func testRemountedComposerReplacesStaleSnapshotAndScrollInsideEditorIsNotPagePosition() throws {
+        let harness = try makeHarness(sink: ScriptMessageSink(expectations: [:]), html: Self.twoLineChineseComposerHTML)
+        defer { harness.close() }
+        wait(for: [harness.navigationExpectation], timeout: 3)
+        let view = harness.webView
+        let snapshot = try dictionaryResult("""
+        (() => {
+          const old=document.getElementById('prompt-textarea'); old.textContent='first page draft';
+          const next=old.cloneNode(false); next.textContent='current page draft'; old.replaceWith(next);
+          const main=document.querySelector('main'); main.appendChild(document.createElement('div')).style.height='1200px';
+          main.scrollTop=65; main.dispatchEvent(new Event('scroll'));
+          next.dispatchEvent(new Event('scroll'));
+          const ui=window.__chatgptSwiftDraftUI;
+          return {snapshot:ui.snapshot().text,pageTop:ui.pageState()?.scrollTop};
+        })()
+        """, in: view)
+        XCTAssertEqual(snapshot["snapshot"] as? String, "current page draft")
+        XCTAssertEqual(snapshot["pageTop"] as? Int, 65, "Scrolling a draft must not replace the transcript's restore position")
+    }
+
+    func testWorkKeepsTranscriptScrollableAndUsesTheSitesButtonColors() throws {
+        let html = Self.workModeComposerHTML.replacingOccurrences(of: "<main>", with: "<main style='height:240px;overflow:auto'>")
+            .replacingOccurrences(of: "<button>工具</button>", with: "<button style='color:rgb(224,230,240);background:#222' aria-label='选择模型'>模型</button>")
+        let harness = try makeHarness(sink: ScriptMessageSink(expectations: [:]), html: html, includeComposerLayoutFix: true, includeWorkComposerSurfaceFix: true)
+        defer { harness.close() }
+        wait(for: [harness.navigationExpectation], timeout: 3)
+        settle(0.2)
+        let state = try dictionaryResult("({scroll:getComputedStyle(document.querySelector('main')).overflowY,color:getComputedStyle(document.querySelector('[aria-label=选择模型]')).color})", in: harness.webView)
+        XCTAssertEqual(state["scroll"] as? String, "auto")
+        XCTAssertEqual(state["color"] as? String, "rgb(224, 230, 240)")
+        _ = try stringResult("window.dispatchEvent(new PageTransitionEvent('pagehide',{persisted:true})); window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true})); 'back'", in: harness.webView)
+        settle(0.2)
+        XCTAssertEqual(try stringResult("String(!!document.getElementById('chatgpt-swift-work-composer-surface') && window.__chatgptSwiftWorkComposerSurfaceFix.diagnostics().active)", in: harness.webView), "true", "A cached history traversal must not dispose the Work surface")
     }
 
     func testChallengePageSkipsAuxiliaryObserversAndIsReportedAsChallenge() throws {
@@ -998,6 +1115,17 @@ final class BrowserPageScriptIntegrationTests: XCTestCase {
       #row { display:flex; height:26px; overflow:hidden; }
       #prompt-textarea { display:block; width:545px; height:26px; overflow:hidden; font:16px/26px sans-serif; }
     </style></head><body><div id="shell"><div id="row"><div id="prompt-textarea" role="textbox" contenteditable="true" aria-multiline="true"></div></div></div></body></html>
+    """
+
+    private static let twoLineChineseComposerHTML = """
+    <!doctype html><html><head><style>
+      html,body { margin:0; padding:0; }
+      main {position:relative; height:425px; overflow:auto; padding:16px;}
+      form {width:320px; margin:0; display:grid; grid-template-rows:auto auto; align-content:start;}
+      #clip {height:36px; overflow:hidden; padding:0 8px;}
+      .contents {display:contents} #prompt-textarea {height:36px; overflow:hidden; font:16px/26px sans-serif; white-space:pre-wrap;}
+      footer {height:40px;} button {height:36px;}
+    </style></head><body><main><form><div id="clip"><div class="contents"><div><div><div><div><div><div><div><div id="prompt-textarea" class="ProseMirror" role="textbox" contenteditable="true" aria-multiline="true"></div></div></div></div></div></div></div></div></div></div><footer><button type="button" id="composer-plus-btn">+</button><button type="button" data-testid="send-button">发送</button></footer></form></main></body></html>
     """
 
     private static let emptyDecoratedComposerHTML = """
