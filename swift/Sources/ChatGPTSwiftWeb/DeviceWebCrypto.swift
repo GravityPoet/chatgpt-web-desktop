@@ -6,7 +6,7 @@ import WebKit
 
 /// An opaque Secure Enclave representation and a peer's public key, not the WebCrypto
 /// master key. Only issued when creating an empty, independent website data store.
-struct DeviceWebCryptoCredential: Codable {
+struct DeviceWebCryptoCredential: Codable, Equatable {
     let enclaveRepresentation: Data
     let peerPublicKey: Data
 
@@ -48,7 +48,8 @@ enum DeviceWebCrypto {
 
     private final class Delegate: NSObject {
         let key: NSData
-        init(key: Data) { self.key = key as NSData }
+        let credential: DeviceWebCryptoCredential?
+        init(key: Data, credential: DeviceWebCryptoCredential?) { self.key = key as NSData; self.credential = credential }
         @objc(webCryptoMasterKey:) func webCryptoMasterKey(_ reply: @escaping (NSData) -> Void) { reply(key) }
     }
 
@@ -56,15 +57,15 @@ enum DeviceWebCrypto {
         guard store.identifier == profileID, store.isPersistent else {
             throw DeviceWebCryptoError.unavailable
         }
-        try attach(to: store) { try credential.derive(for: profileID) }
+        try attach(to: store, credential: credential) { try credential.derive(for: profileID) }
     }
 
     static func installForPrivateSession(on store: WKWebsiteDataStore) throws {
         guard !store.isPersistent else { throw DeviceWebCryptoError.unavailable }
-        try attach(to: store) { SymmetricKey(size: .bits128).withUnsafeBytes { Data($0) } }
+        try attach(to: store, credential: nil) { SymmetricKey(size: .bits128).withUnsafeBytes { Data($0) } }
     }
 
-    private static func attach(to store: WKWebsiteDataStore, key makeKey: () throws -> Data) throws {
+    private static func attach(to store: WKWebsiteDataStore, credential: DeviceWebCryptoCredential?, key makeKey: () throws -> Data) throws {
         // Check the runtime ABI, not just selector names, before calling this private setter.
         guard store.responds(to: getter), store.responds(to: setter),
               let getMethod = class_getInstanceMethod(WKWebsiteDataStore.self, getter),
@@ -74,14 +75,14 @@ enum DeviceWebCrypto {
             throw DeviceWebCryptoError.unavailable
         }
         if let current = store.perform(getter)?.takeUnretainedValue() {
-            guard let ours = objc_getAssociatedObject(store, &lifetimeKey) as? Delegate, current === ours else {
+            guard let ours = objc_getAssociatedObject(store, &lifetimeKey) as? Delegate, current === ours, ours.credential == credential else {
                 throw DeviceWebCryptoError.unavailable
             }
             return
         }
         let key = try makeKey()
         guard key.count == 16 else { throw DeviceWebCryptoError.unavailable }
-        let delegate = Delegate(key: key)
+        let delegate = Delegate(key: key, credential: credential)
         // The Objective-C setter returns void; perform(_:with:) assumes an object return.
         typealias Setter = @convention(c) (NSObject, Selector, NSObject) -> Void
         let set = unsafeBitCast(store.method(for: setter), to: Setter.self)

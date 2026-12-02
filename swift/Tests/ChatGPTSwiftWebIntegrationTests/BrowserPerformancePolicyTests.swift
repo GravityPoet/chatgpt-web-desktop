@@ -23,6 +23,7 @@ final class BrowserPerformancePolicyTests: XCTestCase {
 
     func testNativePopupConfigurationAlsoGetsInstalledSafariProductToken() {
         let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
         let controller = BrowserWindowController(
             initialURL: nil,
             title: "Native Popup User Agent Test",

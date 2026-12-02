@@ -603,7 +603,10 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         }
 
         let sourceStore = webView.configuration.websiteDataStore.httpCookieStore
-        let targetStore = Self.resolveDataStore(persistent: true, profileID: targetProfileID).httpCookieStore
+        let destination = Self.resolveDataStore(persistent: true, profileID: targetProfileID)
+        do { try Self.prepareWebCrypto(on: destination, persistent: true, profileID: targetProfileID) }
+        catch { finishOperation(); completion(0, 0, true); return }
+        let targetStore = destination.httpCookieStore
 
         sourceStore.getAllCookies { [weak self] cookies in
             guard let self, !self.isDisposing, ProfileStore.pendingDataMutation == nil else {
@@ -2912,14 +2915,20 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     }
 
     static func prepareWebCrypto(on store: WKWebsiteDataStore, persistent: Bool, profileID: String?) throws {
-        if !persistent, !store.isPersistent {
+        if !store.isPersistent {
             if #available(macOS 15.0, *) { try DeviceWebCrypto.installForPrivateSession(on: store) }
             return
         }
-        guard let profileID, profileID != defaultProfileID,
-              let credential = try ProfileStore.deviceCredential(for: profileID) else { return }
-        guard #available(macOS 15.0, *), let id = UUID(uuidString: profileID) else { throw DeviceWebCryptoError.unavailable }
-        try DeviceWebCrypto.install(on: store, profileID: id, credential: credential)
+        if #available(macOS 15.0, *) {
+            // A missing, invalid or legacy ID must never open an unprotected WKWebView,
+            // including through a quick window or a configuration supplied by a popup.
+            guard persistent, let profileID, let id = UUID(uuidString: profileID),
+                  let catalog = try ProtectedSpaceCatalog.read(),
+                  let credential = catalog.profiles.first(where: { $0.id == profileID })?.deviceWebCrypto else { throw DeviceWebCryptoError.unavailable }
+            try DeviceWebCrypto.install(on: store, profileID: id, credential: credential)
+            return
+        }
+        if ProfileStore.deviceStartupRequested { throw DeviceWebCryptoError.unavailable }
     }
 
     private static func isChatGPTHost(_ host: String) -> Bool {

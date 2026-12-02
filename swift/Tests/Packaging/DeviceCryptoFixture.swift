@@ -33,18 +33,19 @@ import WebKit
         const opening=indexedDB.open('fixture',1);opening.onupgradeneeded=()=>opening.result.createObjectStore('items');const db=await req(opening);
         const present=!!await req(db.transaction('items').objectStore('items').getKey('record'));
         if (mode==='empty') { db.close(); return !present&&!document.cookie.includes('fixtureSession='); }
-        const text='test-only ✓';
+        const text='test-only '+space;
         if (mode==='write') {
           if (present) return false;
           const key=await crypto.subtle.generateKey({name:'AES-GCM',length:128},false,['encrypt','decrypt']);
           const iv=crypto.getRandomValues(new Uint8Array(12)); const ct=await crypto.subtle.encrypt({name:'AES-GCM',iv},key,new TextEncoder().encode(text));
           await new Promise((ok,no)=>{const t=db.transaction('items','readwrite');t.oncomplete=ok;t.onabort=()=>no(t.error);t.objectStore('items').add({key,ct,iv},'record')});
-          document.cookie='fixtureSession=synthetic; Path=/; Secure; Max-Age=3600';
+          document.cookie='fixtureSession='+space+'; Path=/; Secure; Max-Age=3600';
         }
-        const data=await req(db.transaction('items').objectStore('items').get('record'));db.close();if (!data||data.key.extractable!==false) return false;
+        let data;try {data=await req(db.transaction('items').objectStore('items').get('record'));} catch(e) {db.close();return mode==='wrong-key'&&present;}
+        db.close();if(mode==='wrong-key') return present&&(!data||!data.key);if (!data||data.key.extractable!==false) return false;
         const plain=await crypto.subtle.decrypt({name:'AES-GCM',iv:data.iv},data.key,data.ct);
-        return new TextDecoder().decode(plain)===text && document.cookie.includes('fixtureSession=synthetic');
-        """, arguments: ["mode":mode], in: nil, contentWorld: .page)
+        return new TextDecoder().decode(plain)===text && document.cookie.includes('fixtureSession='+space);
+        """, arguments: ["mode":mode,"space":id.uuidString], in: nil, contentWorld: .page)
         guard result as? Bool == true else { exit(6) }
         #if BUILD_b
         print("Build B: \(mode) passed")

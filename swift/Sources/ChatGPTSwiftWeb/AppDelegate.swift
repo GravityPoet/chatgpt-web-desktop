@@ -129,6 +129,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         guard let pending = ProfileStore.pendingDataMutation else {
             return
         }
+        guard ProfileStore.deviceProfileInventoryReadable else { reportSpaceOpenFailure(); return }
 
         switch pending.kind {
         case PendingDataMutationKind.deleteProfile:
@@ -155,7 +156,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             rebuildMainController()
             return
         }
-        guard ProfileStore.loadProfiles().contains(where: { $0.id == profileID }) else {
+        guard profileID != ProfileStore.fallbackProfileID, ProfileStore.loadProfiles().contains(where: { $0.id == profileID }) else {
             ProfileStore.clearPendingDataMutation()
             rebuildMainController()
             return
@@ -168,7 +169,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                 guard let self else { return }
                 let wasCurrent = ProfileStore.currentProfileID() == profileID
                 if wasCurrent {
-                    ProfileStore.setCurrentProfileID(defaultProfileID)
+                    ProfileStore.setCurrentProfileID(ProfileStore.fallbackProfileID)
                     self.rebuildMainController()
                 }
                 WKWebsiteDataStore.remove(forIdentifier: identifier) { [weak self] error in
@@ -184,9 +185,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                             self.presentError("上次空间删除未完成，已保留空间配置：\(error.localizedDescription)")
                             return
                         }
-                        self.finalizeProfileDeletion(profileID: profileID)
+                        guard self.finalizeProfileDeletion(profileID: profileID) else {
+                            self.profileMutationInProgress = false
+                            return
+                        }
                         ProfileStore.clearPendingDataMutation()
                         self.profileMutationInProgress = false
+                        self.rebuildMainController()
                         self.applyCurrentCookiePreferenceAfterMutation()
                         self.presentInfo("已完成上次中断的空间删除。")
                     }
@@ -843,7 +848,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     }
 
     private func activePersistentDataStores() -> [WKWebsiteDataStore] {
-        var stores = [WKWebsiteDataStore.default()]
+        if #available(macOS 15.0, *) {
+            return MainActor.assumeIsolated {
+                guard let catalog = try? ProtectedSpaceCatalog.read() else { return [] }
+                return catalog.profiles.compactMap { profile in
+                    guard let id = UUID(uuidString: profile.id), let credential = profile.deviceWebCrypto else { return nil }
+                    let store = WKWebsiteDataStore(forIdentifier: id)
+                    do { try DeviceWebCrypto.install(on: store, profileID: id, credential: credential); return store } catch { return nil }
+                }
+            }
+        }
+        var stores: [WKWebsiteDataStore] = [.default()]
         guard #available(macOS 14.0, *) else {
             return stores
         }
@@ -1628,7 +1643,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             guard !self.profileMutationInProgress, ProfileStore.pendingDataMutation == nil else { return }
             self.quickController?.dispose()
             self.quickController = nil
-            ProfileStore.setCurrentProfileID(id)
+            guard ProfileStore.setCurrentProfileID(id) else { self.reportSpaceOpenFailure(); return }
             self.updateWebRTCProtectionMenuItem()
             self.updateEnhancedPrivacyMenuItem()
             self.rebuildMainController(initialURL: ProfileSessionStore.load(profileID: id)?.url)
@@ -1690,7 +1705,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         rebuildMainController(initialURL: mainController?.currentURL())
     }
 
-    @objc private func cloneCurrentProfileAction(_ sender: Any?) {
+    @MainActor @objc private func cloneCurrentProfileAction(_ sender: Any?) {
         guard ensureProfileMetadataWritable() else { return }
         guard ensureIsolationAvailable() else {
             return
@@ -1700,7 +1715,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
 
         let alert = NSAlert()
         alert.messageText = "克隆当前空间"
-        alert.informativeText = "会复制首页和增强隐私设置，并自动为新空间生成稳定随机指纹。默认不复制 cookies，可按需勾选。"
+        alert.informativeText = "新空间使用独立的设备保护密钥和默认 Safari 指纹，只复制首页和增强隐私设置。默认不复制 cookies，可按需勾选。"
         alert.alertStyle = .informational
         alert.addButton(withTitle: "克隆")
         alert.addButton(withTitle: "取消")
@@ -1755,14 +1770,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         }
     }
 
-    @objc private func importProfileAction(_ sender: Any?) {
+    @MainActor @objc private func importProfileAction(_ sender: Any?) {
         guard ensureProfileMetadataWritable() else { return }
         guard ensureIsolationAvailable() else {
             return
         }
         let panel = NSOpenPanel()
         panel.title = "Import Profile"
-        panel.message = "选择之前导出的 profile JSON。导入会创建一个新的账号空间，不会覆盖现有空间。"
+        panel.message = "导入配置会创建独立的本机保护空间，不导入密钥或登录态，也不会覆盖原空间。"
         panel.prompt = "Import"
         panel.allowedContentTypes = [.json]
         panel.allowsMultipleSelection = false
@@ -1860,7 +1875,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         alert.runModal()
     }
 
-    @objc private func addProfileAction(_ sender: Any?) {
+    @MainActor @objc private func addProfileAction(_ sender: Any?) {
         guard ensureProfileMetadataWritable() else { return }
         guard ensureIsolationAvailable() else {
             return
@@ -1869,36 +1884,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             guard let self, let name else {
                 return
             }
-            var profiles = ProfileStore.loadProfiles()
-            if Self.profileNameExists(name, in: profiles, excluding: nil) {
+            if Self.profileNameExists(name, in: ProfileStore.loadProfiles(), excluding: nil) {
                 self.presentDuplicateNameAlert(name: name)
                 return
             }
-            let profile = WebProfile(id: UUID().uuidString, name: name, createdAt: Date())
-            profiles.append(profile)
-            ProfileStore.save(profiles)
-            ProfileStore.disableFingerprint(for: profile.id)
-            ProfileStore.setEnhancedPrivacyEnabled(false, for: profile.id)
-            ProfileStore.setCurrentProfileID(profile.id)
-            self.rebuildMainController()
+            self.addProfile(named: name)
         }
     }
 
-    @MainActor @objc private func openDeviceProtectedSpace(_ sender: Any?) {
-        guard #available(macOS 15.0, *), ensureProfileMetadataWritable(), !profileSwitchInProgress else { return }
-        profileSwitchInProgress = true
-        let activate: @MainActor () -> Void = { [weak self] in
-            guard let self else { return }
-            defer { self.profileSwitchInProgress = false }
-            guard !self.profileMutationInProgress, ProfileStore.pendingDataMutation == nil else { return }
-            do { try ProfileStore.activateDeviceProtectedSpace() } catch { self.reportSpaceOpenFailure(); return }
-            self.quickController?.dispose()
-            self.quickController = nil
-            self.rebuildMainController()
-        }
-        if let mainController {
-            mainController.capturePageState { Task { @MainActor in activate() } }
-        } else { activate() }
+    @MainActor private func addProfile(named name: String) {
+        guard ensureProfileMetadataWritable() else { return }
+        guard let profile = try? ProfileStore.createProtectedProfile(named: name) else { reportSpaceOpenFailure(); return }
+        guard ProfileStore.setCurrentProfileID(profile.id) else { reportSpaceOpenFailure(); return }
+        rebuildMainController()
     }
 
     private func reportSpaceOpenFailure() {
@@ -1919,7 +1917,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     @objc private func renameCurrentProfileAction(_ sender: Any?) {
         guard ensureProfileMetadataWritable() else { return }
         let currentID = ProfileStore.currentProfileID()
-        var profiles = ProfileStore.loadProfiles()
+        let profiles = ProfileStore.loadProfiles()
         guard let idx = profiles.firstIndex(where: { $0.id == currentID }) else {
             return
         }
@@ -1931,9 +1929,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                 self.presentDuplicateNameAlert(name: name)
                 return
             }
-            profiles[idx].name = name
-            ProfileStore.save(profiles)
-            self.mainController?.window.title = self.mainWindowTitle(for: profiles[idx])
+            guard let updated = try? ProfileStore.rename(id: currentID, to: name) else { self.presentError("未保存空间名称，原配置已保留。"); return }
+            self.mainController?.window.title = self.mainWindowTitle(for: updated)
             self.mainController?.updateProfileButton()
         }
     }
@@ -1966,6 +1963,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     }
 
     private func deleteProfile(id: String) {
+        guard canDeleteProfile(id) else { presentError("保留首个本机保护空间，以便其他空间关闭或删除后仍能正常打开 App。"); return }
         guard !ProfileStore.metadataRecoveryRequired else {
             presentError("账号空间配置无法读取；原始配置已保留，恢复前不会删除任何空间数据。")
             return
@@ -1985,7 +1983,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         let alert = NSAlert()
         alert.messageText = "删除账号空间 \"\(profile.name)\"？"
         let startupDefaultNote = profile.id == ProfileStore.startupProfileID()
-            ? "\n\n此空间当前是启动默认空间；删除后启动默认会自动回到内置空间。"
+            ? "\n\n此空间当前是启动默认空间；删除后将回到保留的首个空间。"
             : ""
         alert.informativeText = "本空间的所有 cookie、登录态、缓存与本地存储将被永久删除。其他空间不受影响。\(startupDefaultNote)"
         alert.alertStyle = .warning
@@ -2011,7 +2009,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             profileMutationInProgress = false
             ProfileStore.clearPendingDataMutation()
             applyCurrentCookiePreferenceAfterMutation()
-            if wasCurrent, ProfileStore.currentProfileID() == defaultProfileID {
+            if wasCurrent, ProfileStore.currentProfileID() == ProfileStore.fallbackProfileID {
                 ProfileStore.setCurrentProfileID(profile.id)
                 rebuildMainController()
             }
@@ -2023,7 +2021,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             BrowserWindowController.disposeControllers(for: profile.id) { [weak self] in
                 guard let self else { return }
                 if wasCurrent {
-                    ProfileStore.setCurrentProfileID(defaultProfileID)
+                    ProfileStore.setCurrentProfileID(ProfileStore.fallbackProfileID)
                     self.rebuildMainController()
                 }
                 WKWebsiteDataStore.remove(forIdentifier: uuid) { [weak self] error in
@@ -2033,7 +2031,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                             ProfileStore.clearPendingDataMutation()
                             self.profileMutationInProgress = false
                             self.applyCurrentCookiePreferenceAfterMutation()
-                            if wasCurrent, ProfileStore.currentProfileID() == defaultProfileID {
+                            if wasCurrent, ProfileStore.currentProfileID() == ProfileStore.fallbackProfileID {
                                 ProfileStore.setCurrentProfileID(profile.id)
                                 self.rebuildMainController()
                             }
@@ -2041,8 +2039,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                             return
                         }
                         self.profileMutationInProgress = false
-                        self.finalizeProfileDeletion(profileID: profile.id)
+                        guard self.finalizeProfileDeletion(profileID: profile.id) else { return }
                         ProfileStore.clearPendingDataMutation()
+                        if wasCurrent { self.rebuildMainController() }
                         self.applyCurrentCookiePreferenceAfterMutation()
                         self.presentInfo("已删除空间「\(profile.name)」及其网站数据。")
                     }
@@ -2051,21 +2050,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         }
     }
 
-    private func finalizeProfileDeletion(profileID: String) {
+    private func finalizeProfileDeletion(profileID: String) -> Bool {
         var profiles = ProfileStore.loadProfiles()
         profiles.removeAll { $0.id == profileID }
-        guard profiles.contains(where: { $0.id == defaultProfileID }) else {
-            return
+        guard profiles.contains(where: { $0.id == ProfileStore.fallbackProfileID }) else {
+            return false
         }
-        ProfileStore.forgetDeviceProfileAfterDeletion(id: profileID)
+        do { try ProfileStore.forgetDeviceProfileAfterDeletion(id: profileID) }
+        catch { presentError("网站数据已移除，但空间配置尚未更新。恢复记录已保留。"); return false }
         ProfileSessionStore.clear(profileID: profileID)
         Task { @MainActor in DownloadCenter.shared.forget(profileID: profileID) }
         ProfileStore.removeAllMetadata(for: profileID)
-        ProfileStore.save(profiles)
+        if !ProfileStore.hasProtectedCatalog { ProfileStore.save(profiles) }
         ProfileStore.clearStartupProfileIfNeeded(profileID)
         profilesMenu.map(rebuildProfilesMenu(_:))
         updateEnhancedPrivacyMenuItem()
         refreshNativeUtilityWindows()
+        return true
     }
 
     private func deleteDefaultProfile(_ profile: WebProfile, isCurrent: Bool) {
@@ -2114,6 +2115,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         }
     }
 
+    @MainActor @objc private func cleanRetiredSpaces(_ sender: Any?) {
+        guard #available(macOS 15.0, *), ensureProfileMetadataWritable() else { return }
+        guard let plan = try? LegacySpaceCleanupPlan.current() else { presentError("无法区分旧空间与保护空间，未清理。"); return }
+        guard !plan.targets.isEmpty else { presentInfo("没有登记的旧账号空间需要清理。"); return }
+        profileMutationInProgress = true
+        invalidateCookiePreferenceMutations()
+        waitForCookieConsentOperations { [weak self] in
+            Task { @MainActor in
+                guard let self else { return }
+                defer { self.profileMutationInProgress = false; self.profilesMenu.map(self.rebuildProfilesMenu(_:)) }
+                let alert = NSAlert()
+                alert.alertStyle = .warning
+                alert.messageText = "永久清理 \(plan.targets.count) 个已停用旧空间？"
+                alert.informativeText = "只删除这些旧空间在本机的网站登录、缓存、草稿和空间配置，不能撤销。保留全部 \(plan.protectedIDs.count) 个保护空间、未登记的目录、已下载文件、钥匙串和云端聊天。"
+                alert.addButton(withTitle: "保留")
+                alert.addButton(withTitle: "永久清理旧空间")
+                guard alert.runModal() == .alertSecondButtonReturn else { return }
+                do {
+                    try await plan.execute(inspect: LegacySpaceCleanupPlan.current, remove: LegacySpaceCleanupPlan.removeWebsiteData(id:), forget: ProfileStore.forgetRetiredProfile(id:))
+                    self.presentInfo("已清理 \(plan.targets.count) 个旧空间。所有保护空间均已保留。")
+                } catch {
+                    self.presentError("旧空间清理已停止。已完成的项目不会重复删除；请重新预览剩余范围。")
+                }
+            }
+        }
+    }
+
     @objc private func inspectOrphanedProfileDataStores(_ sender: Any?) {
         guard !profileMutationInProgress else { return }
         guard !ProfileStore.metadataRecoveryRequired, ProfileStore.deviceProfileInventoryReadable else {
@@ -2129,7 +2157,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         invalidateCookiePreferenceMutations()
         waitForCookieConsentOperations { [weak self] in
             guard let self, self.profileMutationInProgress else { return }
-            let activeProfileIDs = ProfileStore.loadProfiles().map(\.id)
+            guard let legacy = try? ProfileStore.legacyProfilesForCleanup() else {
+                self.profileMutationInProgress = false
+                self.presentError("无法核对旧空间，未开始遗留数据清理。")
+                return
+            }
+            let activeProfileIDs = ProfileStore.loadProfiles().map(\.id) + legacy.map(\.id)
             WKWebsiteDataStore.fetchAllDataStoreIdentifiers { [weak self] allIdentifiers in
                 guard let self else {
                     return
@@ -2185,7 +2218,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             return
         }
 
-        let stillActive = ProfileStore.loadProfiles().contains { profile in
+        guard let legacy = try? ProfileStore.legacyProfilesForCleanup() else {
+            profileMutationInProgress = false
+            presentError("旧空间配置发生变化，已停止清理。")
+            return
+        }
+        let stillActive = (ProfileStore.loadProfiles() + legacy).contains { profile in
             UUID(uuidString: profile.id) == identifier
         }
         if stillActive {
@@ -2252,10 +2290,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                 && !ProfileStore.metadataRecoveryRequired
                 && canUseProfile(currentID)
                 && currentID != ProfileStore.startupProfileID()
-        case #selector(addProfileAction(_:)), #selector(importProfileAction(_:)):
-            return !profileMutationInProgress && !ProfileStore.metadataRecoveryRequired && isProfileIsolationAvailable
-        case #selector(openDeviceProtectedSpace(_:)):
-            if #available(macOS 15.0, *) { return !profileMutationInProgress && !profileSwitchInProgress && !ProfileStore.metadataRecoveryRequired }
+        case #selector(addProfileAction(_:)), #selector(importProfileAction(_:)), #selector(cloneCurrentProfileAction(_:)):
+            if #available(macOS 15.0, *) { return !profileMutationInProgress && !profileSwitchInProgress && !ProfileStore.metadataRecoveryRequired && ProfileStore.deviceProfileInventoryReadable }
             return false
         case #selector(renameCurrentProfileAction(_:)):
             return !profileMutationInProgress
@@ -2334,11 +2370,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         let addItem = menu.addItem(withTitle: "新建账号空间…", action: #selector(addProfileAction(_:)), keyEquivalent: "")
         addItem.target = self
         addItem.isEnabled = isolationAvailable
-        if #available(macOS 15.0, *) {
-            let protected = menu.addItem(withTitle: "使用本机保护空间（设为启动默认）", action: #selector(openDeviceProtectedSpace(_:)), keyEquivalent: "")
-            protected.target = self
-            protected.toolTip = "首次使用需重新登录。保留其他空间，网页密钥由这台 Mac 保护。"
-        }
+        addItem.toolTip = "创建独立的本机保护空间，新账号首次使用需登录。"
         let exportItem = menu.addItem(withTitle: "导出当前空间配置…", action: #selector(exportCurrentProfileAction(_:)), keyEquivalent: "")
         exportItem.target = self
         let importItem = menu.addItem(withTitle: "导入空间配置…", action: #selector(importProfileAction(_:)), keyEquivalent: "")
@@ -2355,6 +2387,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         }
 
         menu.addItem(NSMenuItem.separator())
+        if #available(macOS 15.0, *), ProfileStore.hasProtectedCatalog {
+            let retired = menu.addItem(withTitle: "清理已停用的旧空间…", action: #selector(cleanRetiredSpaces(_:)), keyEquivalent: "")
+            retired.target = self
+            retired.isEnabled = !profileMutationInProgress && !profileSwitchInProgress && ((try? ProfileStore.legacyProfilesForCleanup().isEmpty) == false)
+        }
         let inspectOrphansItem = menu.addItem(
             withTitle: "检查遗留账号空间数据…",
             action: #selector(inspectOrphanedProfileDataStores(_:)),
@@ -2378,15 +2415,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     }
 
     private func canUseProfile(_ id: String) -> Bool {
-        isProfileIsolationAvailable || id == defaultProfileID
+        if ProfileStore.hasProtectedCatalog { return ProfileStore.loadProfiles().contains(where: { $0.id == id }) }
+        return isProfileIsolationAvailable || id == defaultProfileID
     }
 
     private func canDeleteProfile(_ id: String) -> Bool {
-        id == defaultProfileID || isProfileIsolationAvailable
+        if ProfileStore.hasProtectedCatalog { return id != ProfileStore.fallbackProfileID && ProfileStore.loadProfiles().contains { $0.id == id } }
+        return id == defaultProfileID || isProfileIsolationAvailable
     }
 
     private func profileMenuTitle(for profile: WebProfile, currentID: String, startupID: String) -> String {
         var badges: [String] = []
+        if profile.deviceWebCrypto != nil { badges.append("本机保护") }
         if profile.id == startupID {
             badges.append("启动默认")
         }
@@ -2473,6 +2513,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         // WKWebsiteDataStore, so reusing one WebView across profiles would leak cookies
         // across spaces. Callers (switchToProfile) flush draft/page state via
         // capturePageState before reaching here.
+        if #available(macOS 15.0, *), !ProfileStore.hasProtectedCatalog, ProfileStore.pendingDataMutation == nil {
+            do { try MainActor.assumeIsolated { try ProfileStore.selectStartupProfile(requestDeviceSpace: false) } } catch { reportSpaceOpenFailure(); return }
+        }
         let profile = ProfileStore.currentProfile()
         guard let controller = try? BrowserWindowController(
             opening: initialURL ?? ProfileStore.homepageURL(for: profile.id), title: mainWindowTitle(for: profile),
@@ -2483,6 +2526,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             return
         }
         let oldController = mainController
+        if let quickController, quickController.profileID != profile.id { quickController.dispose(); self.quickController = nil }
         oldController?.persistMainWindowFrame()
         mainController = nil
         if let oldController, !oldController.isDisposing {
@@ -2516,12 +2560,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     }
 
     private func ensureIsolationAvailable() -> Bool {
-        if #available(macOS 14.0, *) {
+        if #available(macOS 15.0, *) {
             return true
         }
         let alert = NSAlert()
         alert.messageText = "无法新建账号空间"
-        alert.informativeText = "多账号隔离需要 macOS 14 或更新版本。当前系统版本只支持内置空间和无痕窗口。"
+        alert.informativeText = "新建受保护的账号空间需要 macOS 15 或更新版本以及本机安全隔区；不会降级创建普通空间。"
         alert.alertStyle = .warning
         alert.addButton(withTitle: "知道了")
         alert.runModal()
@@ -2533,7 +2577,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         guard !profileMutationInProgress else {
             return false
         }
-        guard !ProfileStore.metadataRecoveryRequired else {
+        guard !ProfileStore.metadataRecoveryRequired, ProfileStore.deviceProfileInventoryReadable else {
             presentError("账号空间配置无法读取；原始配置已保留。请先恢复有效的空间配置后再修改账号空间。")
             return false
         }
@@ -2557,27 +2601,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         enhancedPrivacyItem?.state = ProfileStore.isEnhancedPrivacyEnabled(for: currentID) ? .on : .off
     }
 
-    private func createProfileFromCurrent(named name: String, copyCookies: Bool) {
+    @MainActor private func createProfileFromCurrent(named name: String, copyCookies: Bool) {
         guard ensureProfileMetadataWritable() else { return }
         profileMutationInProgress = true
         let sourceID = ProfileStore.currentProfileID()
-        let newProfile = WebProfile(id: UUID().uuidString, name: name, createdAt: Date())
-        var profiles = ProfileStore.loadProfiles()
-        profiles.append(newProfile)
-        ProfileStore.save(profiles)
-
-        guard ProfileStore.loadProfiles().contains(where: { $0.id == newProfile.id }) else {
+        guard let newProfile = try? ProfileStore.createProtectedProfile(named: name, settings: .clone(sourceID)) else {
             profileMutationInProgress = false
-            presentError("克隆空间失败：空间配置无法保存。")
+            reportSpaceOpenFailure()
             return
         }
-
-        if let homepage = ProfileStore.homepageString(for: sourceID),
-           let url = URL(string: homepage) {
-            ProfileStore.setHomepage(url, for: newProfile.id)
-        }
-        ProfileStore.disableFingerprint(for: newProfile.id)
-        ProfileStore.setEnhancedPrivacyEnabled(ProfileStore.isEnhancedPrivacyEnabled(for: sourceID), for: newProfile.id)
 
         let switchToNewProfile = { [weak self] () -> Bool in
             guard let self else { return false }
@@ -2588,7 +2620,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                 self.presentError("克隆空间未完成；目标空间已不存在或配置需要恢复。")
                 return false
             }
-            ProfileStore.setCurrentProfileID(newProfile.id)
+            guard ProfileStore.setCurrentProfileID(newProfile.id) else {
+                self.profileMutationInProgress = false
+                self.reportSpaceOpenFailure()
+                return false
+            }
             self.profileMutationInProgress = false
             self.applyCurrentCookiePreferenceAfterMutation()
             self.updateWebRTCProtectionMenuItem()
@@ -2641,7 +2677,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         }
     }
 
-    private func importProfile(from url: URL) {
+    @MainActor private func importProfile(from url: URL) {
         guard ensureProfileMetadataWritable() else { return }
         do {
             let values = try url.resourceValues(forKeys: [.fileSizeKey])
@@ -2666,22 +2702,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             }
 
             let name = uniqueProfileName(document.name.isEmpty ? "导入空间" : document.name)
-            let profile = WebProfile(id: UUID().uuidString, name: name, createdAt: Date())
-            var profiles = ProfileStore.loadProfiles()
-            profiles.append(profile)
-            ProfileStore.save(profiles)
-
-            if let homepage = document.homepage,
-               let url = NavigationRules.validatedExternalURL(homepage) {
-                ProfileStore.setHomepage(url, for: profile.id)
-            }
-            if let fingerprint = document.fingerprint, document.fingerprintDisabled != true {
-                ProfileStore.setFingerprint(fingerprint, for: profile.id)
-            } else {
-                ProfileStore.disableFingerprint(for: profile.id)
-            }
-            ProfileStore.setEnhancedPrivacyEnabled(document.enhancedPrivacyEnabled, for: profile.id)
-            ProfileStore.setCurrentProfileID(profile.id)
+            let profile = try ProfileStore.createProtectedProfile(named: name, settings: .imported(document))
+            guard ProfileStore.setCurrentProfileID(profile.id) else { throw DeviceWebCryptoError.unavailable }
             updateWebRTCProtectionMenuItem()
             rebuildMainController()
             presentInfo("已导入空间配置「\(name)」。")
@@ -2726,7 +2748,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
 
         var index = 2
         while true {
-            let candidate = "\(base) \(index)"
+            let suffix = " \(index)"
+            let candidate = String(base.prefix(256 - suffix.count)) + suffix
             if !Self.profileNameExists(candidate, in: profiles, excluding: nil) {
                 return candidate
             }

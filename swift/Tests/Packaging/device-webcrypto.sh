@@ -9,6 +9,7 @@ fixture="$(mktemp -d "${TMPDIR:-/tmp}/swift-device-webcrypto.XXXXXX")"
 chmod 700 "$fixture"
 mkdir -m 700 "$fixture/home" "$fixture/a" "$fixture/b"
 id="$(/usr/bin/uuidgen)"
+other="$(/usr/bin/uuidgen)"
 printf 'fixture=%s\n' "$fixture"
 for build in a b; do
   exe="$fixture/$build/DeviceCryptoFixture"
@@ -20,10 +21,16 @@ done
 hash() { /usr/bin/codesign -dv --verbose=4 "$1" 2>&1 | /usr/bin/sed -n 's/^CDHash=//p'; }
 a="$(hash "$fixture/a/DeviceCryptoFixture")"; b="$(hash "$fixture/b/DeviceCryptoFixture")"
 [[ -n "$a" && -n "$b" && "$a" != "$b" ]]
-run() { CFFIXED_USER_HOME="$fixture/home" HOME="$fixture/home" "$fixture/$1/DeviceCryptoFixture" "$2" "$fixture/credential.json" "${3:-$id}"; }
+run() {
+  CFFIXED_USER_HOME="$fixture/home" HOME="$fixture/home" "$fixture/$1/DeviceCryptoFixture" "$2" "$fixture/${4:-first}.json" "${3:-$id}"
+}
 run a write
 run a read
+run a empty "$other"
+run a write "$other" second
 run b read
+run b read "$other" second
 run b read
-run b empty "$(/usr/bin/uuidgen)"
-echo 'PASS: write, same-build restart, new signature, restart and independent empty store'
+run b wrong-key "$id" second
+run b read
+echo 'PASS: two independent keys/stores, cross-build decryption and cookies, wrong key rejected, original still readable'
