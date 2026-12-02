@@ -215,6 +215,10 @@ https://github.com/GravityPoet/chatgpt-web-desktop/releases/latest/download/appc
 
 该脚本使用 ZIP 回滚、原子替换和唯一性验收；完成后只允许 `/Applications/ChatGPT Swift.app` 作为产品 App。
 
+**升级与 WebCrypto 钥匙串：** 默认从已安装 App 的签名选择证书。对于现有自签名安装，原证书不可用时停止构建，不会为升级另建证书。对于 Developer ID 安装，候选必须属于原团队并满足旧 App 的签名要求，否则在退出或替换旧 App 前停止。自签名构建即使沿用同一张证书，代码签名哈希发生变化后，macOS 仍可能重新询问。首次从自签名转到 Developer ID 也可能需要系统授权。
+
+若本次不能接受签名变化引起的再次授权，请用 `CHATGPT_SWIFT_REQUIRE_KEYCHAIN_CONTINUITY=1 ./packaging/install-local-app.sh`。它不查询钥匙串条目，也不迁移网站数据：遇到无法确认授权可延续的签名变化时，保留旧版而不是尝试替换。它不解锁钥匙串，也不保证其他原因引起的系统提示消失。
+
 ## 原生聊天架构边界
 
 当前主聊天 UI 仍是 `chatgpt.com` 的整页 `WKWebView`。原生消息列表、原生 token streaming、原生 composer、代码块/表格/数学公式组件可以做，但不能可靠复用 `chatgpt.com` 私有 DOM；需要改成 OpenAI API 或自有中间层驱动的原生聊天栈，再实现会话存储、虚拟列表、异步 Markdown 渲染和组件化富文本。

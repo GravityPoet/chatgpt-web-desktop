@@ -119,6 +119,19 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 : > "$VERIFY_ROOT/.metadata_never_index"
+upgrade_check=check
+case "${CHATGPT_SWIFT_REQUIRE_KEYCHAIN_CONTINUITY:-0}" in
+  0) ;;
+  1) upgrade_check=require-continuity ;;
+  *) echo 'CHATGPT_SWIFT_REQUIRE_KEYCHAIN_CONTINUITY 须为 0 或 1。' >&2; exit 2 ;;
+esac
+if [[ -d "$INSTALL_APP" && -z "${CHATGPT_SWIFT_CODESIGN_IDENTITY:-}" ]]; then
+  # Reuse the installed signer; a missing identity should fail signing, not
+  # provision a replacement identity in the user's login keychain.
+  installed_identity="$(/bin/bash "$ROOT/packaging/local-upgrade-signing.sh" identity "$BUNDLE_ID" "$INSTALL_APP")"
+  [[ -n "$installed_identity" ]] || { echo '现有 App 没有可复用的签名证书；请显式指定升级签名，旧 App 未替换。' >&2; exit 1; }
+  export CHATGPT_SWIFT_CODESIGN_IDENTITY="$installed_identity"
+fi
 remove_cached_product_apps
 CHATGPT_SWIFT_KEEP_TRANSIENT_APP=1 "$ROOT/packaging/make-app.sh" >/dev/null
 "$ROOT/packaging/verify-app-bundle.sh" "$APP_DIR" >/dev/null
@@ -129,6 +142,7 @@ rm -rf "$STAGE_APP" "$DISPLACED_APP"
 "$ROOT/packaging/verify-app-bundle.sh" "$STAGE_APP" >/dev/null
 
 if [[ -d "$INSTALL_APP" ]]; then
+  /bin/bash "$ROOT/packaging/local-upgrade-signing.sh" "$upgrade_check" "$BUNDLE_ID" "$INSTALL_APP" "$STAGE_APP"
   HAD_PREVIOUS=1
   mkdir -p "$BACKUP_DIR"
   /usr/bin/ditto -c -k --sequesterRsrc --keepParent "$INSTALL_APP" "$BACKUP_ZIP"
