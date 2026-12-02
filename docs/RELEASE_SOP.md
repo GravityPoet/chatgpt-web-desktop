@@ -24,6 +24,12 @@
 - Local verification: `swift test --package-path swift --no-parallel -Xswiftc -strict-concurrency=complete`, source checks, native arm64 app verification, DMG verification, and native smoke tests.
 - GitHub Actions workflow: `.github/workflows/swift-macos-release.yml`, manually dispatched with the exact tag and `distribution=github` for local self-signing.
 - Sparkle is disabled for local self-signed releases; Sparkle requires Developer ID distribution.
+- Keep the local signing identity pinned when the source is installed on the
+  release Mac. A GitHub runner's temporary self-signed identity is not the same
+  as the local certificate. If a manual release uses the established local
+  signing identity, verify its fingerprint against a signed fixture and the
+  installed app before packaging; do not regenerate the certificate or change
+  Keychain access controls to make a build pass.
 - GitHub branch/tag pushes use the configured SSH remote when available; if SSH
   public-key authentication fails, use the authenticated HTTPS helper
   `git -c credential.helper='!gh auth git-credential' push <https-url> <ref>`
@@ -84,6 +90,12 @@ gh release create chatgpt-rust-v<MAJOR.MINOR.PATCH> \
 - Verify `LSRequiresNativeExecution=true` and `LSArchitecturePriority=[arm64]`; the current release channel publishes native Apple Silicon only and does not claim Intel/Universal support.
 - Local self-signed `spctl` rejection is expected; codesign integrity and the local/GitHub entitlement allowlist remain required.
 - Before publishing a macOS update, compare `codesign -dr -` from the mounted candidate DMG with the previous published DMG. A changed certificate leaf/designated requirement is an identity migration; publish one-time TCC reauthorization guidance and make no silent-continuity claim.
+- The isolated local packaging fallback uses the exact candidate commit and
+  `CHATGPT_SWIFT_CODESIGN_IDENTITY=<verified-certificate-SHA-1> swift/packaging/make-dmg.sh`.
+  Set `CHATGPT_SWIFT_BUILD_NUMBER` above the last public build when testing or
+  publishing a manual update, verify mounted metadata, and stage only the
+  public DMG and its basename-only checksum. Do not use the fallback to bypass
+  a failed source, package, or applicable runtime check.
 - For Rust, verify the arm64 DMG with `hdiutil verify`, strict codesign, the
   `local.chatgpt-rust.tauri` bundle ID, and the installed arm64 process/app gate.
 
@@ -102,6 +114,8 @@ gh release create chatgpt-rust-v<MAJOR.MINOR.PATCH> \
 
 | Date | Version/Tag | Command | Error signature | Root cause | Fix | Prevention |
 | --- | --- | --- | --- | --- | --- | --- |
+| 2026-12-02 | v0.2.11 preflight | `CHATGPT_SWIFT_KEEP_TRANSIENT_APP=1 swift/packaging/make-app.sh` | `ChatGPT Rust Local Code Signing: no identity found` after Swift compilation | A temporary diagnostic keychain was initially the only user search-list entry. A subsequent attempt also failed, while the same login identity was later found and signed an isolated Mach-O by its certificate fingerprint; the second failure's exact cause was not established | Restore the saved search list, prove signing on a disposable executable with the existing certificate, verify the embedded leaf, and pass the fingerprint explicitly to packaging | Check the user search list and actual signing before the release build; keep keys, trust and access controls unchanged |
+| 2026-12-02 | v0.2.11 keychain restore | `mapfile -t keychains` from the default shell | `zsh: command not found: mapfile` before any restore write | `mapfile` is a modern Bash builtin, not a feature of zsh or the system Bash 3.2 | Use `/bin/bash` with a `while IFS= read -r` loop and compare the readback to the saved list | Keep macOS recovery snippets compatible with the interpreter that actually executes them |
 | 2026-12-01 | v0.2.10 tag push | `git -c remote.origin.pushurl=https://github.com/GravityPoet/chatgpt-web-desktop.git -c credential.helper='!gh auth git-credential' push origin refs/tags/v0.2.10` | Privacy guard previously blocked a direct-URL tag push; remote-name push passed | The configured remote-name path is required by the local tag ancestry/privacy probe when SSH is replaced with HTTPS | Push the tag through `origin` with a scoped HTTPS `pushurl`; verify the annotated object and peeled commit | Preserve the configured SSH remote and use only a scoped `pushurl` override for HTTPS fallback |
 | 2026-12-01 | v0.2.9 hosted workflow `46512445379` | `Verify release artifacts` → `shasum -a 256 "$dmg_path" > "${dmg_path}.sha256"` followed by `cd "$(dirname "$dmg_path")" && shasum -a 256 -c ...` | `shasum: dist/ChatGPT Swift.dmg: No such file or directory` | The manifest was generated with the repository-relative path `dist/ChatGPT Swift.dmg`; verification then changed into `dist`, so the manifest resolved `dist/dist/ChatGPT Swift.dmg` | Generate and verify both CI checksum manifests from their artifact directory with basename-only paths; keep `v0.2.9` immutable/unpublished and bump the customer target to `v0.2.10` | Every release checksum gate must verify a freshly generated basename-only manifest from the same directory used for public upload |
 | 2026-12-01 | v0.2.9 tag push | `git -c credential.helper='!gh auth git-credential' push https://github.com/GravityPoet/chatgpt-web-desktop.git refs/tags/v0.2.9` | Privacy pre-push blocked the tag push and listed historical fixture paths | The privacy hook's tag ancestry scan treats a direct HTTPS URL invocation differently from the configured remote-name path | Retry the exact tag through `origin` with a temporary `remote.origin.pushurl` HTTPS override and the `gh auth git-credential` helper; privacy guard passed without `--no-verify` or remote-config mutation | When SSH is unavailable, use the configured remote name plus a scoped HTTPS `pushurl` for tag pushes; verify annotated tag object and peeled commit afterward |
