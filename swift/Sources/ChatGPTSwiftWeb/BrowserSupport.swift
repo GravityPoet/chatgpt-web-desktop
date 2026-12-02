@@ -113,6 +113,8 @@ struct WebProfile: Codable {
     let id: String
     var name: String
     var createdAt: Date
+    // Absent on every existing space. Never reinterpret an existing WebKit store with a different key.
+    var deviceWebCrypto: DeviceWebCryptoCredential? = nil
 }
 
 enum WebsiteDataCleaner {
@@ -996,6 +998,31 @@ enum FingerprintCatalog {
 }
 
 enum ProfileStore {
+    // The legacy profile list and selected IDs must stay readable by an older binary
+    // without making it select the protected store on installer rollback.
+    private static let deviceProfileKey = "ChatGPTSwiftWeb.DeviceSpace.v1"
+    private static let deviceCurrentKey = deviceProfileKey + ".Current"
+    private static let deviceStartupKey = deviceProfileKey + ".Startup"
+
+    static var deviceStartupRequested: Bool { UserDefaults.standard.bool(forKey: deviceStartupKey) }
+
+    private static func deviceProfile() throws -> WebProfile? {
+        guard let raw = UserDefaults.standard.object(forKey: deviceProfileKey) else { return nil }
+        guard let data = raw as? Data, data.count <= 16_384,
+              let profile = try? JSONDecoder().decode(WebProfile.self, from: data),
+              profile.id != defaultProfileID, profile.deviceWebCrypto != nil,
+              isValidProfileMetadata([profile]) else { throw DeviceWebCryptoError.unavailable }
+        return profile
+    }
+
+    static var deviceProfileInventoryReadable: Bool {
+        do { _ = try deviceProfile(); return true } catch { return false }
+    }
+
+    static func deviceCredential(for id: String) throws -> DeviceWebCryptoCredential? {
+        guard let profile = try deviceProfile(), profile.id == id else { return nil }
+        return profile.deviceWebCrypto
+    }
     private static let corruptProfilesBackupKey = profilesDefaultsKey + ".CorruptBackup"
     private static let metadataRecoveryRequiredKey = profilesDefaultsKey + ".RecoveryRequired"
     private static let pendingDataMutationKey = profilesDefaultsKey + ".PendingDataMutation"
@@ -1116,6 +1143,7 @@ enum ProfileStore {
             profiles.insert(WebProfile(id: defaultProfileID, name: "默认", createdAt: Date()), at: 0)
             save(profiles)
         }
+        if let device = try? deviceProfile(), !profiles.contains(where: { $0.id == device.id }) { profiles.append(device) }
         return profiles
     }
 
@@ -1154,6 +1182,7 @@ enum ProfileStore {
         if metadataRecoveryRequired {
             return defaultProfileID
         }
+        if deviceStartupRequested, let device = try? deviceProfile() { return device.id }
         if let stored = UserDefaults.standard.string(forKey: startupProfileDefaultsKey),
            profiles.contains(where: { $0.id == stored }),
            stored == defaultProfileID || UUID(uuidString: stored) != nil,
@@ -1175,10 +1204,15 @@ enum ProfileStore {
               id == defaultProfileID || isProfileIsolationAvailable else {
             return false
         }
+        if profiles[idx].deviceWebCrypto != nil {
+            UserDefaults.standard.set(true, forKey: deviceStartupKey)
+            return true
+        }
         let profile = profiles.remove(at: idx)
         profiles.insert(profile, at: 0)
         save(profiles)
         UserDefaults.standard.set(id, forKey: startupProfileDefaultsKey)
+        UserDefaults.standard.removeObject(forKey: deviceStartupKey)
         return true
     }
 
@@ -1200,10 +1234,49 @@ enum ProfileStore {
         guard !metadataRecoveryRequired else {
             return
         }
-        guard let data = try? JSONEncoder().encode(profiles) else {
+        if let profile = profiles.first(where: { $0.deviceWebCrypto != nil }),
+           let existing = try? deviceProfile(), existing.id == profile.id, existing.name != profile.name,
+           let updated = try? JSONEncoder().encode(profile) {
+            UserDefaults.standard.set(updated, forKey: deviceProfileKey)
+        }
+        guard let data = try? JSONEncoder().encode(profiles.filter { $0.deviceWebCrypto == nil }) else {
             return
         }
         UserDefaults.standard.set(data, forKey: profilesDefaultsKey)
+    }
+
+    /// Select the existing device-protected space, or create a completely empty one. Unlike
+    /// cloning a profile, this does not transfer cookies, conversations, or a legacy WebCrypto key.
+    @available(macOS 15.0, *)
+    @MainActor
+    static func activateDeviceProtectedSpace() throws {
+        let profiles = loadProfiles()
+        guard !metadataRecoveryRequired, pendingDataMutation == nil else { throw DeviceWebCryptoError.unavailable }
+        let selected: WebProfile
+        if let existing = try deviceProfile() {
+            guard profiles.contains(where: { $0.id == existing.id && $0.deviceWebCrypto != nil }) else { throw DeviceWebCryptoError.unavailable }
+            selected = existing
+        } else {
+            guard !deviceStartupRequested, !UserDefaults.standard.bool(forKey: deviceCurrentKey), profiles.count < maximumProfileCount else {
+                throw DeviceWebCryptoError.unavailable
+            }
+            var name = "本机保护空间"
+            var number = 2
+            while profiles.contains(where: { $0.name == name }) { name = "本机保护空间 \(number)"; number += 1 }
+            selected = WebProfile(id: UUID().uuidString, name: name, createdAt: Date(), deviceWebCrypto: try .create())
+        }
+        guard let id = UUID(uuidString: selected.id), let credential = selected.deviceWebCrypto else { throw DeviceWebCryptoError.unavailable }
+        try DeviceWebCrypto.install(on: WKWebsiteDataStore(forIdentifier: id), profileID: id, credential: credential)
+        if !profiles.contains(where: { $0.id == selected.id }) {
+            UserDefaults.standard.set(try JSONEncoder().encode(selected), forKey: deviceProfileKey)
+        }
+        guard setStartupProfileID(selected.id) else { throw DeviceWebCryptoError.unavailable }
+        setCurrentProfileID(selected.id)
+    }
+
+    static func forgetDeviceProfileAfterDeletion(id: String) {
+        guard let record = try? deviceProfile(), record.id == id else { return }
+        for key in [deviceProfileKey, deviceStartupKey, deviceCurrentKey] { UserDefaults.standard.removeObject(forKey: key) }
     }
 
     static func resetDefaultProfile() {
@@ -1223,6 +1296,7 @@ enum ProfileStore {
         if metadataRecoveryRequired {
             return defaultProfileID
         }
+        if UserDefaults.standard.bool(forKey: deviceCurrentKey), let device = try? deviceProfile() { return device.id }
         guard profiles.contains(where: { $0.id == stored }),
               stored == defaultProfileID || UUID(uuidString: stored) != nil,
               stored == defaultProfileID || isProfileIsolationAvailable else {
@@ -1237,6 +1311,11 @@ enum ProfileStore {
         guard !metadataRecoveryRequired else {
             return
         }
+        if profiles.contains(where: { $0.id == id && $0.deviceWebCrypto != nil }) {
+            UserDefaults.standard.set(true, forKey: deviceCurrentKey)
+            return
+        }
+        UserDefaults.standard.removeObject(forKey: deviceCurrentKey)
         guard profiles.contains(where: { $0.id == id }),
               id == defaultProfileID || UUID(uuidString: id) != nil,
               id == defaultProfileID || isProfileIsolationAvailable else {

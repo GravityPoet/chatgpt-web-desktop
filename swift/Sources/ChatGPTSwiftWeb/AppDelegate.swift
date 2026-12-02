@@ -66,18 +66,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         if !smokeTestRun && !pendingMutation {
             ProfileStore.applyStartupProfileIfAvailable()
             ProfileStore.ensurePrivacyBaseline()
+            if ProfileStore.deviceStartupRequested || CommandLine.arguments.contains("--use-device-protected-space") {
+                do {
+                    guard #available(macOS 15.0, *) else { throw DeviceWebCryptoError.unavailable }
+                    try ProfileStore.activateDeviceProtectedSpace()
+                } catch { reportSpaceOpenFailure(); return }
+            }
         }
 
         let profile = smokeTestRun || pendingMutation ? nil : ProfileStore.currentProfile()
-        let controller = BrowserWindowController(
-            initialURL: smokeTestRun
+        guard let controller = try? BrowserWindowController(
+            opening: smokeTestRun
                 ? chatGPTURL
                 : (pendingMutation ? nil : ProfileStore.homepageURL(for: profile?.id ?? defaultProfileID)),
             title: profile.map(mainWindowTitle(for:)) ?? (pendingMutation ? "正在恢复空间数据…" : "ChatGPT Swift Smoke Test"),
             isPopup: false,
             persistent: !smokeTestRun && !pendingMutation,
             profileID: profile?.id
-        )
+        ) else { reportSpaceOpenFailure(); return }
         mainController = controller
         if !pendingMutation {
             controller.show()
@@ -1593,8 +1599,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     }
 
     @objc private func openIncognitoWindow(_ sender: Any?) {
-        let controller = BrowserWindowController(
-            initialURL: chatGPTURL,
+        guard let controller = try? BrowserWindowController(
+            opening: chatGPTURL,
             title: ProfileWindowTitle.format(
                 profileName: "无痕",
                 isDefault: false,
@@ -1606,7 +1612,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             closeHandler: { [weak self] in
                 self?.incognitoControllers.removeAll { $0.window.isVisible == false }
             }
-        )
+        ) else { reportSpaceOpenFailure(); return }
         incognitoControllers.append(controller)
         controller.show()
     }
@@ -1879,6 +1885,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         }
     }
 
+    @MainActor @objc private func openDeviceProtectedSpace(_ sender: Any?) {
+        guard #available(macOS 15.0, *), ensureProfileMetadataWritable(), !profileSwitchInProgress else { return }
+        profileSwitchInProgress = true
+        let activate: @MainActor () -> Void = { [weak self] in
+            guard let self else { return }
+            defer { self.profileSwitchInProgress = false }
+            guard !self.profileMutationInProgress, ProfileStore.pendingDataMutation == nil else { return }
+            do { try ProfileStore.activateDeviceProtectedSpace() } catch { self.reportSpaceOpenFailure(); return }
+            self.quickController?.dispose()
+            self.quickController = nil
+            self.rebuildMainController()
+        }
+        if let mainController {
+            mainController.capturePageState { Task { @MainActor in activate() } }
+        } else { activate() }
+    }
+
+    private func reportSpaceOpenFailure() {
+        let message = DeviceWebCryptoError.unavailable.localizedDescription
+        if let controller = BrowserWindowController.keyWindowController() ?? mainController {
+            controller.showToast(message, duration: 12)
+        } else {
+            // No page was opened; the File menu remains available to switch to a legacy space.
+            NSApp.activate(ignoringOtherApps: true)
+            let alert = NSAlert()
+            alert.messageText = "未打开网页"
+            alert.informativeText = message
+            alert.addButton(withTitle: "知道了")
+            alert.runModal()
+        }
+    }
+
     @objc private func renameCurrentProfileAction(_ sender: Any?) {
         guard ensureProfileMetadataWritable() else { return }
         let currentID = ProfileStore.currentProfileID()
@@ -2020,6 +2058,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         guard profiles.contains(where: { $0.id == defaultProfileID }) else {
             return
         }
+        ProfileStore.forgetDeviceProfileAfterDeletion(id: profileID)
         ProfileSessionStore.clear(profileID: profileID)
         Task { @MainActor in DownloadCenter.shared.forget(profileID: profileID) }
         ProfileStore.removeAllMetadata(for: profileID)
@@ -2078,7 +2117,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
 
     @objc private func inspectOrphanedProfileDataStores(_ sender: Any?) {
         guard !profileMutationInProgress else { return }
-        guard !ProfileStore.metadataRecoveryRequired else {
+        guard !ProfileStore.metadataRecoveryRequired, ProfileStore.deviceProfileInventoryReadable else {
             presentError("账号空间配置无法读取；原始配置已保留，恢复前不会检查或清理遗留数据。")
             return
         }
@@ -2130,7 +2169,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         removedCount: Int,
         failedCount: Int
     ) {
-        guard !ProfileStore.metadataRecoveryRequired else {
+        guard !ProfileStore.metadataRecoveryRequired, ProfileStore.deviceProfileInventoryReadable else {
             profileMutationInProgress = false
             applyCurrentCookiePreferenceAfterMutation()
             presentError("账号空间配置进入恢复模式，已停止遗留数据清理。")
@@ -2216,6 +2255,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                 && currentID != ProfileStore.startupProfileID()
         case #selector(addProfileAction(_:)), #selector(importProfileAction(_:)):
             return !profileMutationInProgress && !ProfileStore.metadataRecoveryRequired && isProfileIsolationAvailable
+        case #selector(openDeviceProtectedSpace(_:)):
+            if #available(macOS 15.0, *) { return !profileMutationInProgress && !profileSwitchInProgress && !ProfileStore.metadataRecoveryRequired }
+            return false
         case #selector(renameCurrentProfileAction(_:)):
             return !profileMutationInProgress
                 && !ProfileStore.metadataRecoveryRequired
@@ -2293,6 +2335,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         let addItem = menu.addItem(withTitle: "新建账号空间…", action: #selector(addProfileAction(_:)), keyEquivalent: "")
         addItem.target = self
         addItem.isEnabled = isolationAvailable
+        if #available(macOS 15.0, *) {
+            let protected = menu.addItem(withTitle: "使用本机保护空间（设为启动默认）", action: #selector(openDeviceProtectedSpace(_:)), keyEquivalent: "")
+            protected.target = self
+            protected.toolTip = "首次使用需重新登录。保留其他空间，网页密钥由这台 Mac 保护。"
+        }
         let exportItem = menu.addItem(withTitle: "导出当前空间配置…", action: #selector(exportCurrentProfileAction(_:)), keyEquivalent: "")
         exportItem.target = self
         let importItem = menu.addItem(withTitle: "导入空间配置…", action: #selector(importProfileAction(_:)), keyEquivalent: "")
@@ -2427,6 +2474,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         // WKWebsiteDataStore, so reusing one WebView across profiles would leak cookies
         // across spaces. Callers (switchToProfile) flush draft/page state via
         // capturePageState before reaching here.
+        let profile = ProfileStore.currentProfile()
+        guard let controller = try? BrowserWindowController(
+            opening: initialURL ?? ProfileStore.homepageURL(for: profile.id), title: mainWindowTitle(for: profile),
+            isPopup: false, persistent: true, profileID: profile.id
+        ) else {
+            if let oldID = mainController?.profileID, mainController?.isDisposing == false { ProfileStore.setCurrentProfileID(oldID) }
+            reportSpaceOpenFailure()
+            return
+        }
         let oldController = mainController
         oldController?.persistMainWindowFrame()
         mainController = nil
@@ -2434,14 +2490,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             oldController.dispose()
         }
 
-        let profile = ProfileStore.currentProfile()
-        let controller = BrowserWindowController(
-            initialURL: initialURL ?? ProfileStore.homepageURL(for: profile.id),
-            title: mainWindowTitle(for: profile),
-            isPopup: false,
-            persistent: true,
-            profileID: profile.id
-        )
         mainController = controller
         controller.show()
         updateWebRTCProtectionMenuItem()

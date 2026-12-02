@@ -219,6 +219,10 @@ https://github.com/GravityPoet/chatgpt-web-desktop/releases/latest/download/appc
 
 若本次不能接受签名变化引起的再次授权，请用 `CHATGPT_SWIFT_REQUIRE_KEYCHAIN_CONTINUITY=1 ./packaging/install-local-app.sh`。它不查询钥匙串条目，也不迁移网站数据：遇到无法确认授权可延续的签名变化时，保留旧版而不是尝试替换。它不解锁钥匙串，也不保证其他原因引起的系统提示消失。
 
+**本地自签升级时不想反复授权 WebCrypto？** 在 macOS 15+、有安全隔区的 Mac 上，选「文件 → 账号空间 → 使用本机保护空间（设为启动默认）」。首次进入是空白空间，需要重新登录网页一次；之后沿用这个空间，不必每次启动重新登录（网站本身的会话过期除外）。原账号空间、未发送草稿和原钥匙串项不迁移、不删除，仍可切回。安装时也可设置 `CHATGPT_SWIFT_START_DEVICE_PROTECTED_SPACE=1`，在打开任何旧页面前选好新空间。
+
+新空间中的网页密钥仍然加密。WebKit 在加载网页前取得由这台 Mac 的安全隔区派生的包装密钥，不再向登录钥匙串索取原 WebCrypto 主密钥。本功能使用 WebKit 的非公开数据仓库委托；系统不支持或设备密钥不可用时，不加载该空间的网页，也不换钥重试。设备密封的凭据不能移到另一台 Mac，导出空间配置不包含凭据。它不绕过网站登录、通行密钥、触控 ID 或其他 macOS 授权。
+
 ## 原生聊天架构边界
 
 当前主聊天 UI 仍是 `chatgpt.com` 的整页 `WKWebView`。原生消息列表、原生 token streaming、原生 composer、代码块/表格/数学公式组件可以做，但不能可靠复用 `chatgpt.com` 私有 DOM；需要改成 OpenAI API 或自有中间层驱动的原生聊天栈，再实现会话存储、虚拟列表、异步 Markdown 渲染和组件化富文本。

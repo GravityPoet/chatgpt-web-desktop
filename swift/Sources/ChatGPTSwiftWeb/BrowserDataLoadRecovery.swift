@@ -219,8 +219,11 @@ extension BrowserWindowController {
             WKUserScript(source: $0.source, injectionTime: $0.injectionTime, forMainFrameOnly: false)
         }
         shims.forEach { configuration.userContentController.addUserScript($0) }
-        let child = BrowserWindowController(initialURL: nil, title: "完成 ChatGPT 安全验证", isPopup: true,
-                                            persistent: persistent, profileID: profileID, configuration: configuration)
+        guard let child = try? BrowserWindowController(opening: nil, title: "完成 ChatGPT 安全验证", isPopup: true,
+            persistent: persistent, profileID: profileID, configuration: configuration) else {
+            showToast(DeviceWebCryptoError.unavailable.localizedDescription)
+            return
+        }
         child.webView.customUserAgent = webView.customUserAgent
         child.dataVerificationURL = verificationURL
         child.dataVerificationTargetPath = dataLoadState.verificationPath

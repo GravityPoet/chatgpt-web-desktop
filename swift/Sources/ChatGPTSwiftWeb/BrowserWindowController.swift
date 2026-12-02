@@ -166,16 +166,8 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     private var lastBlockedNavigationSummary = "无"
     var openMailURL: (URL) -> Bool = { NSWorkspace.shared.open($0) }
 
-    init(
-        initialURL: URL?,
-        title: String,
-        isPopup: Bool,
-        persistent: Bool = true,
-        profileID: String? = nil,
-        configuration: WKWebViewConfiguration? = nil,
-        closeHandler: (() -> Void)? = nil,
-        isQuickWindow: Bool = false
-    ) {
+    init(opening initialURL: URL?, title: String, isPopup: Bool, persistent: Bool = true, profileID: String? = nil,
+         configuration: WKWebViewConfiguration? = nil, closeHandler: (() -> Void)? = nil, isQuickWindow: Bool = false) throws {
         self.isPopup = isPopup
         self.isQuickWindow = isQuickWindow
         self.persistent = persistent
@@ -187,9 +179,10 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         refreshFeedback.onChange = { [weak self] in
             self?.updateRefreshButtonAppearance()
         }
+        let dataStore = configuration?.websiteDataStore ?? Self.resolveDataStore(persistent: persistent, profileID: profileID)
+        try Self.prepareWebCrypto(on: dataStore, persistent: persistent, profileID: profileID)
+        let webConfiguration = configuration ?? Self.makeConfiguration(messageHandler: self, persistent: persistent, profileID: profileID, dataStore: dataStore)
         Self.controllers.append(self)
-
-        let webConfiguration = configuration ?? Self.makeConfiguration(messageHandler: self, persistent: persistent, profileID: profileID)
         let fingerprint = ProfileStore.fingerprint(for: profileID)
         if fingerprint == nil {
             // Popup configurations supplied by WKUIDelegate do not pass through makeConfiguration;
@@ -1585,16 +1578,15 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
             }
         }
 
-        let child = BrowserWindowController(
-            initialURL: nil,
+        guard let child = try? BrowserWindowController(
+            opening: nil,
             title: makePopupTitle(),
             isPopup: true,
             persistent: persistent,
             profileID: profileID,
-            configuration: configuration
-        ) { [weak self] in
+            configuration: configuration, closeHandler: { [weak self] in
             self?.childControllers.removeAll { $0.window.isVisible == false }
-        }
+        }) else { showToast(DeviceWebCryptoError.unavailable.localizedDescription); return nil }
         childControllers.append(child)
         child.show()
         return child.webView
@@ -2107,15 +2099,14 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     }
 
     private func openPopup(url: URL) {
-        let child = BrowserWindowController(
-            initialURL: url,
+        guard let child = try? BrowserWindowController(
+            opening: url,
             title: makePopupTitle(),
             isPopup: true,
             persistent: persistent,
-            profileID: profileID
-        ) { [weak self] in
+            profileID: profileID, closeHandler: { [weak self] in
             self?.childControllers.removeAll { $0.window.isVisible == false }
-        }
+        }) else { showToast(DeviceWebCryptoError.unavailable.localizedDescription); return }
         childControllers.append(child)
         child.show()
     }
@@ -2843,7 +2834,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         persistent
     }
 
-    private static func makeConfiguration(messageHandler: WKScriptMessageHandler, persistent: Bool, profileID: String?) -> WKWebViewConfiguration {
+    private static func makeConfiguration(messageHandler: WKScriptMessageHandler, persistent: Bool, profileID: String?, dataStore: WKWebsiteDataStore) -> WKWebViewConfiguration {
         let userContentController = WKUserContentController()
         userContentController.add(messageHandler, name: "downloadBlob")
         userContentController.add(messageHandler, name: "promptDraft")
@@ -2887,7 +2878,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         }
 
         let configuration = WKWebViewConfiguration()
-        configuration.websiteDataStore = resolveDataStore(persistent: persistent, profileID: profileID)
+        configuration.websiteDataStore = dataStore
         configuration.userContentController = userContentController
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = true
         configuration.allowsAirPlayForMediaPlayback = true
@@ -2918,6 +2909,17 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
             return WKWebsiteDataStore(forIdentifier: uuid)
         }
         return .nonPersistent()
+    }
+
+    static func prepareWebCrypto(on store: WKWebsiteDataStore, persistent: Bool, profileID: String?) throws {
+        if !persistent, !store.isPersistent {
+            if #available(macOS 15.0, *) { try DeviceWebCrypto.installForPrivateSession(on: store) }
+            return
+        }
+        guard let profileID, profileID != defaultProfileID,
+              let credential = try ProfileStore.deviceCredential(for: profileID) else { return }
+        guard #available(macOS 15.0, *), let id = UUID(uuidString: profileID) else { throw DeviceWebCryptoError.unavailable }
+        try DeviceWebCrypto.install(on: store, profileID: id, credential: credential)
     }
 
     private static func isChatGPTHost(_ host: String) -> Bool {

@@ -119,6 +119,10 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 : > "$VERIFY_ROOT/.metadata_never_index"
+case "${CHATGPT_SWIFT_START_DEVICE_PROTECTED_SPACE:-0}" in
+  0|1) ;;
+  *) echo 'CHATGPT_SWIFT_START_DEVICE_PROTECTED_SPACE 须为 0 或 1。' >&2; exit 2 ;;
+esac
 upgrade_check=check
 case "${CHATGPT_SWIFT_REQUIRE_KEYCHAIN_CONTINUITY:-0}" in
   0) ;;
@@ -181,7 +185,11 @@ INSTALL_REPLACED=1
 "$LSREGISTER" -f "$INSTALL_APP" >/dev/null 2>&1 || true
 /usr/bin/mdimport "$INSTALL_APP" >/dev/null 2>&1 || true
 
-/usr/bin/open "$INSTALL_APP"
+if [[ "${CHATGPT_SWIFT_START_DEVICE_PROTECTED_SPACE:-0}" == 1 ]]; then
+  /usr/bin/open "$INSTALL_APP" --args --use-device-protected-space
+else
+  /usr/bin/open "$INSTALL_APP"
+fi
 for _ in {1..15}; do
   if /usr/bin/pgrep -f "$PROCESS_PATTERN" >/dev/null; then
     break

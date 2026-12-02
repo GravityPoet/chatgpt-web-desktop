@@ -167,9 +167,10 @@ extension AppDelegate {
             quickController = nil
         }
         if quickController == nil {
-            quickController = BrowserWindowController(initialURL: chatGPTURL, title: "ChatGPT Swift · 快速窗口", isPopup: true,
+            quickController = try? BrowserWindowController(opening: chatGPTURL, title: "ChatGPT Swift · 快速窗口", isPopup: true,
                                                        persistent: true, profileID: profile.id,
                                                        closeHandler: { [weak self] in self?.quickController = nil }, isQuickWindow: true)
+            if quickController == nil { mainController?.showToast(DeviceWebCryptoError.unavailable.localizedDescription) }
         }
         quickController?.focusWhenReady = true
         quickController?.show()
