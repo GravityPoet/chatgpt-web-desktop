@@ -15,7 +15,8 @@
 - Release type: stable GitHub Release unless the workflow input selects draft/prerelease
 - Release notes: GitHub generated notes plus customer-facing bilingual verification when manually edited
 - The pushed `v0.2.8` and `v0.2.9` tags are retained as un-published failed-CI
-  candidates; the customer Swift correction is released as `v0.2.10`.
+  candidates. `v0.2.10` remains available as the previous public release;
+  `v0.2.11` includes the multiline composer, editing scroll and draft repairs.
 
 ## Preconditions
 
@@ -61,8 +62,21 @@ swift/packaging/check-release-readiness.sh --github-secrets GravityPoet/chatgpt-
 git tag -a v<MAJOR.MINOR.PATCH> -m "ChatGPT Swift <MAJOR.MINOR.PATCH>"
 git push origin main
 git push origin v<MAJOR.MINOR.PATCH>
-gh workflow run "Swift macOS Release" -f tag=v<MAJOR.MINOR.PATCH> -f distribution=github -f enable_sparkle=false -f draft=false -f prerelease=false
+gh workflow run swift-macos-release.yml --ref v<MAJOR.MINOR.PATCH> \
+  -f tag=v<MAJOR.MINOR.PATCH> -f distribution=github \
+  -f enable_sparkle=false -f draft=true -f prerelease=false
 ```
+
+Record the returned Actions run ID and use `gh run watch <run-id> --exit-status`;
+do not redispatch when discovery temporarily returns no rows. Verify that the
+run's `headSha` is the peeled tag SHA and that the draft contains only the DMG
+and checksum. Download both with authentication, verify the disk image and its
+mounted app, and compare signing requirements with the last published package.
+After that passes, promote the same draft with
+`gh release edit <tag> --draft=false --prerelease=false --latest --notes-file <bilingual-notes>`.
+Download the exact-tag and README Latest DMG URLs without credentials and
+compare their bytes and SHA-256 against the verified draft; the published
+package must not change.
 
 For the Rust companion, run from the repository root after the exact source
 commit is fixed:
@@ -99,10 +113,21 @@ gh release create chatgpt-rust-v<MAJOR.MINOR.PATCH> \
 - For Rust, verify the arm64 DMG with `hdiutil verify`, strict codesign, the
   `local.chatgpt-rust.tauri` bundle ID, and the installed arm64 process/app gate.
 
+### Swift v0.2.11 release record (2026-12-02)
+
+- Public [v0.2.11 release](https://github.com/GravityPoet/chatgpt-web-desktop/releases/tag/v0.2.11), commit `78837cdeb1d38216d5cc325185d90887be64de8d`, [Actions run 46824005607](https://github.com/GravityPoet/chatgpt-web-desktop/actions/runs/46824005607). Both Swift suites, native smoke, and the mounted arm64 DMG verification passed.
+- `ChatGPT.Swift.dmg`: 2,025,980 bytes, SHA-256 `47436e346305e70044d79a5fb596318769f956828d80ab8b5592391f1792b475`. Anonymous exact-tag and Latest downloads matched the verified draft. The only other attachment is `ChatGPT.Swift.dmg.sha256`.
+- The self-signed, non-notarized public build changes the certificate from v0.2.10; bilingual notes disclose possible first-open confirmation and one-time feature reauthorization. Sparkle updates remain disabled for this distribution. The same source was rebuilt and verified on the release Mac with the existing local signing identity.
+
 ## Rollback and fuse conditions
 
 - Before tag push: amend or revert the release commit and remove only the unpushed local tag.
 - After tag push: do not rewrite the tag; create a corrective commit and a new patch tag. A published release is never overwritten.
+- For a published-package regression, keep both tags and download the last
+  verified package from its exact release page instead of `/releases/latest`.
+  Do not replace a locally signed installation with the hosted self-signed
+  package solely to roll back; use the verified local installer backup when
+  preserving that Mac's permission identity.
 - Stop if the target tag or release exists at a different commit, required credentials are unavailable, or any release gate fails.
 - If a draft release exists at the exact commit, rerun the same tag only; do not replace a published release.
 - Swift and Rust use independently verified tags/releases. Their tags may point
@@ -114,6 +139,9 @@ gh release create chatgpt-rust-v<MAJOR.MINOR.PATCH> \
 
 | Date | Version/Tag | Command | Error signature | Root cause | Fix | Prevention |
 | --- | --- | --- | --- | --- | --- | --- |
+| 2026-12-02 | v0.2.11 dispatch observation | `gh workflow run … --ref v0.2.11` followed by `gh run list --branch v0.2.11` | Dispatch returned a run URL, but the list gave empty input to JSON parsing and zsh rejected assignment to `status` | The just-created run was not visible through the list query; `status` is a reserved zsh parameter | Watched the returned run ID `46824005607` directly; the original exact-tag run passed without redispatch | Extract the run ID from dispatch output and use `gh run view` or `gh run watch`; an observation error is not a dispatch failure |
+| 2026-12-02 | v0.2.11 release-tree preflight | `git rev-parse "$baseline:swift/Sources"` in zsh | `bad substitution` before packaging | zsh parsed the colon after the unbraced shell variable as a parameter modifier | Used system Bash and `git rev-parse "${baseline}:${file}"`; the runtime, test, and dependency trees matched the verified baseline | Brace shell variables immediately preceding Git object-path colons |
+| 2026-12-02 | v0.2.11 signing preflight | `codesign -d --extract-certificates <prefix> <fixture>` | `<prefix>: No such file or directory` despite the disposable executable being signed | The optional certificate output prefix must be attached to the option | Used `codesign -d --extract-certificates=<prefix> <fixture>` and checked the leaf fingerprint against the installed app | Compare the embedded leaf certificate, not a substring of an inferred designated requirement |
 | 2026-12-02 | v0.2.11 preflight | `CHATGPT_SWIFT_KEEP_TRANSIENT_APP=1 swift/packaging/make-app.sh` | `ChatGPT Rust Local Code Signing: no identity found` after Swift compilation | A temporary diagnostic keychain was initially the only user search-list entry. A subsequent attempt also failed, while the same login identity was later found and signed an isolated Mach-O by its certificate fingerprint; the second failure's exact cause was not established | Restore the saved search list, prove signing on a disposable executable with the existing certificate, verify the embedded leaf, and pass the fingerprint explicitly to packaging | Check the user search list and actual signing before the release build; keep keys, trust and access controls unchanged |
 | 2026-12-02 | v0.2.11 keychain restore | `mapfile -t keychains` from the default shell | `zsh: command not found: mapfile` before any restore write | `mapfile` is a modern Bash builtin, not a feature of zsh or the system Bash 3.2 | Use `/bin/bash` with a `while IFS= read -r` loop and compare the readback to the saved list | Keep macOS recovery snippets compatible with the interpreter that actually executes them |
 | 2026-12-01 | v0.2.10 tag push | `git -c remote.origin.pushurl=https://github.com/GravityPoet/chatgpt-web-desktop.git -c credential.helper='!gh auth git-credential' push origin refs/tags/v0.2.10` | Privacy guard previously blocked a direct-URL tag push; remote-name push passed | The configured remote-name path is required by the local tag ancestry/privacy probe when SSH is replaced with HTTPS | Push the tag through `origin` with a scoped HTTPS `pushurl`; verify the annotated object and peeled commit | Preserve the configured SSH remote and use only a scoped `pushurl` override for HTTPS fallback |
