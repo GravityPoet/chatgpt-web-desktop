@@ -69,14 +69,17 @@ final class DeviceWebCryptoTests: XCTestCase {
         let legacy = WebProfile(id: UUID().uuidString, name: "Existing fixture", createdAt: Date())
         ProfileStore.save([WebProfile(id: defaultProfileID, name: "默认", createdAt: Date()), legacy]); ProfileStore.setCurrentProfileID(legacy.id)
         XCTAssertTrue(ProfileStore.setStartupProfileID(legacy.id))
+        // A common real configuration: the most recently used legacy space isn't the
+        // nominated legacy startup space. Choosing the new mode must not rewrite either.
+        ProfileStore.setCurrentProfileID(defaultProfileID)
         let legacyData = def.data(forKey: profilesDefaultsKey)
-        try ProfileStore.activateDeviceProtectedSpace()
+        try ProfileStore.selectStartupProfile(requestDeviceSpace: true)
         let first = ProfileStore.currentProfile()
         XCTAssertNotNil(first.deviceWebCrypto); XCTAssertNotEqual(first.id, legacy.id); XCTAssertEqual(ProfileStore.startupProfileID(), first.id)
-        try ProfileStore.activateDeviceProtectedSpace()
+        try ProfileStore.selectStartupProfile(requestDeviceSpace: false) // ordinary subsequent launch
         XCTAssertEqual(ProfileStore.currentProfileID(), first.id); XCTAssertEqual(ProfileStore.loadProfiles().count, 3)
         XCTAssertEqual(def.data(forKey: profilesDefaultsKey), legacyData)
-        XCTAssertEqual(def.string(forKey: startupProfileDefaultsKey), legacy.id); XCTAssertEqual(def.string(forKey: currentProfileDefaultsKey), legacy.id)
+        XCTAssertEqual(def.string(forKey: startupProfileDefaultsKey), legacy.id); XCTAssertEqual(def.string(forKey: currentProfileDefaultsKey), defaultProfileID)
         // Legacy identifiers remain selectable and do not acquire the delegate.
         ProfileStore.setCurrentProfileID(legacy.id); XCTAssertEqual(ProfileStore.currentProfileID(), legacy.id)
         XCTAssertTrue(ProfileStore.setStartupProfileID(legacy.id)); XCTAssertFalse(ProfileStore.deviceStartupRequested)

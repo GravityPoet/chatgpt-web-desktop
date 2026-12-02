@@ -64,14 +64,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         let needsIsolationFallbackNotice = smokeTestRun ? false : reconcileProfileIsolationOnLaunch()
         let pendingMutation = !smokeTestRun && ProfileStore.pendingDataMutation != nil
         if !smokeTestRun && !pendingMutation {
-            ProfileStore.applyStartupProfileIfAvailable()
+            do {
+                try ProfileStore.selectStartupProfile(requestDeviceSpace: CommandLine.arguments.contains("--use-device-protected-space"))
+            } catch { reportSpaceOpenFailure(); return }
             ProfileStore.ensurePrivacyBaseline()
-            if ProfileStore.deviceStartupRequested || CommandLine.arguments.contains("--use-device-protected-space") {
-                do {
-                    guard #available(macOS 15.0, *) else { throw DeviceWebCryptoError.unavailable }
-                    try ProfileStore.activateDeviceProtectedSpace()
-                } catch { reportSpaceOpenFailure(); return }
-            }
         }
 
         let profile = smokeTestRun || pendingMutation ? nil : ProfileStore.currentProfile()
@@ -87,6 +83,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         mainController = controller
         if !pendingMutation {
             controller.show()
+            if profile?.deviceWebCrypto != nil {
+                browserLogger.notice("Device-protected main window opened with WebCrypto delegate")
+            }
         }
         NSApp.activate(ignoringOtherApps: true)
         if pendingMutation {

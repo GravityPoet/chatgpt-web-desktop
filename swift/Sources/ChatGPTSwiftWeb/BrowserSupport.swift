@@ -1230,6 +1230,16 @@ enum ProfileStore {
         setCurrentProfileID(startupProfileID())
     }
 
+    @MainActor
+    static func selectStartupProfile(requestDeviceSpace: Bool) throws {
+        if requestDeviceSpace || deviceStartupRequested {
+            guard #available(macOS 15.0, *) else { throw DeviceWebCryptoError.unavailable }
+            try activateDeviceProtectedSpace()
+        } else {
+            applyStartupProfileIfAvailable()
+        }
+    }
+
     static func save(_ profiles: [WebProfile]) {
         guard !metadataRecoveryRequired else {
             return
