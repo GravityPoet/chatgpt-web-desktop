@@ -2774,9 +2774,10 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
             host === 'chat.openai.com' ||
             host.endsWith('.chat.openai.com')
           );
-          if (!isChatGPTPage) {
+          if (!isChatGPTPage || (location.port && location.port !== '443')) {
             return { restored: false, reason: 'untrusted origin' };
           }
+          if (\(temporaryChatPredicate)) return { restored: false, reason: 'temporary chat' };
 
           const text = \(textLiteral);
           const visible = (element) => {
@@ -2851,7 +2852,6 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         if fingerprint != nil || enhancedPrivacyEnabled || webRTCProtectionEnabled {
             userContentController.addUserScript(WKUserScript(source: nativeShimScript, injectionTime: .atDocumentStart, forMainFrameOnly: false))
         }
-        userContentController.addUserScript(WKUserScript(source: openAIPasskeyFallbackScript, injectionTime: .atDocumentStart, forMainFrameOnly: false))
         userContentController.addUserScript(WKUserScript(source: downloadBridgeScript, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         userContentController.addUserScript(WKUserScript(source: "window.__chatgptSwiftPersistent = \(persistent ? "true" : "false"); window.__chatgptSwiftDraftEnabled = \(persistent && PromptDraftStore.isRestoreEnabled() ? "true" : "false");", injectionTime: .atDocumentStart, forMainFrameOnly: true))
         // Page-state capture and live preference changes need the bridge even when drafts
@@ -2867,7 +2867,6 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         userContentController.addUserScript(WKUserScript(source: composerLayoutFixScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
         userContentController.addUserScript(WKUserScript(source: workComposerSurfaceFixScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
         userContentController.addUserScript(WKUserScript(source: composerPlusPopoverFixScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
-        userContentController.addUserScript(WKUserScript(source: passkeyLimitationNoticeScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
         if let fingerprint {
             userContentController.addUserScript(WKUserScript(source: FingerprintCatalog.script(for: fingerprint), injectionTime: .atDocumentStart, forMainFrameOnly: false))
         }
@@ -3947,58 +3946,6 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
               return null;
             }
 
-            function installStopTooltipGuard() {
-              if (!isTrustedPage()) return;
-              const stopTooltipLabels = [
-                '停止回答',
-                'Stop generating',
-                'Stop response',
-                'Stop answering'
-              ];
-              const tooltipSelector = '[role="tooltip"], [data-radix-popper-content-wrapper]';
-              let guardTimer = 0;
-
-              function hideStopTooltips() {
-                guardTimer = 0;
-                for (const tooltip of document.querySelectorAll(tooltipSelector)) {
-                  const text = (tooltip.textContent || '').trim();
-                  if (!stopTooltipLabels.some((label) => text.includes(label))) continue;
-                  tooltip.style.setProperty('display', 'none', 'important');
-                  tooltip.style.setProperty('visibility', 'hidden', 'important');
-                  tooltip.setAttribute('data-wk-hidden-stop-tooltip', 'true');
-                }
-              }
-
-              function scheduleGuard() {
-                if (guardTimer) return;
-                guardTimer = window.setTimeout(hideStopTooltips, 80);
-              }
-
-              function containsTooltip(node) {
-                if (!(node instanceof Element)) return false;
-                return node.matches(tooltipSelector) || !!node.querySelector(tooltipSelector);
-              }
-
-              const root = document.documentElement || document.body;
-              if (!root) {
-                document.addEventListener('DOMContentLoaded', installStopTooltipGuard, { once: true });
-                return;
-              }
-
-              scheduleGuard();
-              new MutationObserver((mutations) => {
-                for (const mutation of mutations) {
-                  if (Array.from(mutation.addedNodes).some(containsTooltip)) {
-                    scheduleGuard();
-                    return;
-                  }
-                }
-              }).observe(root, {
-                childList: true,
-                subtree: true
-              });
-            }
-
             async function imagePayload(target) {
               if (target instanceof HTMLCanvasElement) {
                 const dataURL = target.toDataURL('image/png');
@@ -4034,7 +3981,6 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
             const installPageHooks = () => {
               if (looksLikeCloudflareChallenge()) return;
               installBlobURLCache();
-              installStopTooltipGuard();
 
               document.addEventListener('contextmenu', (event) => {
                 if (!isTrustedPage()) return;

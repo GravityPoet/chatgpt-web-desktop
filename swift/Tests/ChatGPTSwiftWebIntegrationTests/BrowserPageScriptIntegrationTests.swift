@@ -68,6 +68,83 @@ final class BrowserPageScriptIntegrationTests: XCTestCase {
         XCTAssertEqual(try stringResult("document.getElementById('prompt-textarea').textContent", in: harness.webView), "")
     }
 
+    func testTemporaryChatNeverBridgesTextOrRestoresHomeDraftAcrossModeChanges() throws {
+        let sink = ScriptMessageSink(expectations: [:])
+        let h = try makeHarness(sink: sink, html: Self.roleTextboxComposerHTML)
+        defer { h.close() }
+        wait(for: [h.navigationExpectation], timeout: 3)
+        let view = h.webView
+        _ = try stringResult("""
+        var ed=document.querySelector('[role=textbox]'), ui=window.__chatgptSwiftDraftUI;
+        function typeDraft(t){ed.textContent=t;ed.dispatchEvent(new Event('input',{bubbles:true}));}
+        typeDraft('normal before debounce');history.replaceState({},'', '/?other=1&temporary-chat=true');
+        ed.textContent='private replacement'; ui.flush(); typeDraft('private input'); ui.flush(); 'ready'
+        """, in: view)
+        let state = try dictionaryResult("({snapshot:ui.snapshot()?.text||'',page:!!ui.pageState()})", in: view)
+        XCTAssertEqual(state["snapshot"] as? String, "")
+        XCTAssertEqual(state["page"] as? Bool, false)
+        _ = try stringResult("ed.textContent='';'empty'", in: view)
+        let restore = try dictionaryResult(BrowserWindowController.restorePromptDraftScript(text: "ordinary home copy"), in: view)
+        XCTAssertEqual(restore["restored"] as? Bool, false)
+        XCTAssertEqual(try stringResult("ed.textContent", in: view), "")
+        _ = try stringResult("typeDraft('temporary debounce');history.replaceState({},'', '/');ui.flush();'back'", in: view)
+        settle(0.4)
+        XCTAssertFalse(sink.messages.contains { $0.payload["action"] as? String == "save" })
+        XCTAssertEqual(try stringResult("String(ui.snapshot() === null)", in: view), "true", "A reused editor still contains temporary text, even though the query has gone")
+        _ = try stringResult("typeDraft('ordinary input');ui.flush();'normal'", in: view)
+        settle(0.1)
+        XCTAssertEqual(sink.messages.compactMap { $0.payload["text"] as? String }, ["ordinary input"])
+    }
+
+    func testTemporaryChatCannotOverwriteNativeHomeDraftOrPageState() throws {
+        let profile = "temporary-fixture-\(UUID().uuidString)"
+        let cfg = WKWebViewConfiguration(); cfg.websiteDataStore = .nonPersistent()
+        let controller = BrowserWindowController(initialURL: nil, title: "Temporary fixture", isPopup: true, profileID: profile, configuration: cfg)
+        let view = controller.webView!, scripts = view.configuration.userContentController
+        scripts.addUserScript(WKUserScript(source: BrowserWindowController.promptDraftCaptureScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+        scripts.add(controller, name: "promptDraft"); scripts.add(controller, name: "pageState")
+        defer {
+            scripts.removeScriptMessageHandler(forName: "promptDraft"); scripts.removeScriptMessageHandler(forName: "pageState")
+            controller.dispose(); PromptDraftStore.clearAllDrafts(for: profile); ProfileSessionStore.clear(profileID: profile)
+        }
+        PromptDraftStore.saveDraft("ordinary fixture", profileID: profile, conversationID: "/")
+        ProfileSessionStore.save(ProfilePageState(path: "/c/ordinary", scrollTop: 75, trail: []), profileID: profile)
+        let waiter = NavigationWaiter(expectation: expectation(description: "temporary page loaded"))
+        view.navigationDelegate = waiter
+        view.loadSimulatedRequest(URLRequest(url: try XCTUnwrap(URL(string:"https://chatgpt.com/?temporary-chat=true"))), responseHTML: Self.roleTextboxComposerHTML)
+        wait(for: [waiter.expectation], timeout: 4)
+        controller.restoreSavedDraft(nil)
+        XCTAssertEqual(try stringResult("document.querySelector('[role=textbox]').textContent", in: view), "")
+        _ = try stringResult("""
+        document.querySelector('[role=textbox]').textContent='temporary fixture';
+        window.webkit.messageHandlers.promptDraft.postMessage({action:'save',path:'/',text:'temporary fixture'});
+        window.webkit.messageHandlers.pageState.postMessage({path:'/',scrollTop:5,trail:[]}); 'queued'
+        """, in: view)
+        let captured = expectation(description: "capture completed")
+        controller.capturePageState { captured.fulfill() }
+        wait(for: [captured], timeout: 2)
+        settle(0.1)
+        XCTAssertEqual(PromptDraftStore.draft(for: profile, conversationID: "/"), "ordinary fixture")
+        XCTAssertEqual(ProfileSessionStore.load(profileID: profile)?.path, "/c/ordinary")
+    }
+
+    func testLoginPageKeepsWebKitsCredentialCapabilitiesUnmodified() throws {
+        let controller = BrowserWindowController(initialURL: nil, title: "Login fixture", isPopup: true, persistent: false)
+        defer { controller.dispose() }
+        let view = controller.webView!, content = view.configuration.userContentController
+        let scripts = content.userScripts.map { WKUserScript(source: $0.source, injectionTime: $0.injectionTime, forMainFrameOnly: $0.isForMainFrameOnly) }
+        content.removeAllUserScripts()
+        content.addUserScript(WKUserScript(source: "window.originalAPI=[window.PublicKeyCredential,navigator.credentials?.get,navigator.credentials?.create]", injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        scripts.forEach(content.addUserScript)
+        let waiter = NavigationWaiter(expectation: expectation(description: "login fixture loaded"))
+        view.navigationDelegate = waiter
+        view.loadSimulatedRequest(URLRequest(url: try XCTUnwrap(URL(string:"https://auth.openai.com/login/passkey"))), responseHTML:"<main>Use your passkey</main>")
+        wait(for: [waiter.expectation], timeout: 4)
+        let info = try dictionaryResult("({same:originalAPI.every((v,i)=>v===[window.PublicKeyCredential,navigator.credentials?.get,navigator.credentials?.create][i]),blocked:!!window.__wkOpenAIPasskeyFallbackActive})", in: view)
+        XCTAssertEqual(info["same"] as? Bool, true)
+        XCTAssertEqual(info["blocked"] as? Bool, false)
+    }
+
     func testIMECompositionAndNewlineDraftCaptureWithoutLayoutReads() throws {
         let sink = ScriptMessageSink(expectations: [:])
         let harness = try makeHarness(sink: sink, html: Self.chatPageHTML)
@@ -252,6 +329,25 @@ final class BrowserPageScriptIntegrationTests: XCTestCase {
         } else {
             XCTAssertEqual(supportsPositionVisibility, "false")
         }
+    }
+
+    func testSiteButtonStatesAndStopMenusAreNotRepaintedOrHidden() throws {
+        let html = Self.workModeComposerHTML.replacingOccurrences(of: "<button>工具</button>", with: """
+        <button id='send' type='button' disabled aria-label='发送' style='opacity:.35'>发送</button>
+        <button id='model' type='button' aria-label='选择模型' style='visibility:hidden'>模型</button>
+        <div id='tip' role='tooltip'>停止回答</div><div id='actions' data-radix-popper-content-wrapper><div role='menu'><button>Stop generating</button><button>Other</button></div></div>
+        """)
+        let h = try makeHarness(sink: ScriptMessageSink(expectations: [:]), html: html, includeWorkComposerSurfaceFix: true)
+        defer { h.close() }
+        wait(for: [h.navigationExpectation], timeout: 3)
+        _ = try stringResult(BrowserWindowController.downloadBridgeScript + "\n;'ready'", in: h.webView)
+        settle(0.2)
+        let report = try dictionaryResult("({disabled:send.disabled,opacity:+getComputedStyle(send).opacity,model:getComputedStyle(model).visibility,tip:tip.offsetHeight>0,menu:actions.offsetHeight>0})", in: h.webView)
+        XCTAssertEqual(report["disabled"] as? Bool, true)
+        XCTAssertEqual(try XCTUnwrap(report["opacity"] as? Double), 0.35, accuracy: 0.001)
+        XCTAssertEqual(report["model"] as? String, "hidden")
+        XCTAssertEqual(report["tip"] as? Bool, true)
+        XCTAssertEqual(report["menu"] as? Bool, true)
     }
 
     func testComposerLayoutShowsLongRoleTextboxAndKeepsItScrollable() throws {
@@ -665,6 +761,53 @@ final class BrowserPageScriptIntegrationTests: XCTestCase {
         XCTAssertEqual(report["placement"] as? String, "bottom")
         XCTAssertEqual(report["draftLength"] as? Int, 6000)
         XCTAssertEqual(report["attachmentCount"] as? Int, 1)
+    }
+
+    func testHealthySitePopoverPlacementIsLeftAlone() throws {
+        let html = Self.plusMenuHTML.replacingOccurrences(of: "left:200px;top:350px;width:380px;max-height:70px;overflow:hidden", with: "left:24px;top:180px;width:310px;max-height:156px;overflow-y:auto")
+        let h = try makeHarness(sink: ScriptMessageSink(expectations: [:]), html: html)
+        defer { h.close() }
+        wait(for: [h.navigationExpectation], timeout: 3)
+        let original = try stringResult("var m=document.getElementById('plus-menu');m.style.cssText", in: h.webView)
+        _ = try stringResult("document.getElementById('composer-plus-btn').click();'open'", in: h.webView)
+        settle(0.2)
+        XCTAssertEqual(try stringResult("m.style.cssText", in: h.webView), original)
+        XCTAssertEqual(try stringResult("m.dataset.chatgptSwiftPlusFixed||''", in: h.webView), "")
+    }
+
+    func testHealthyNativeTooltipKeepsItsOwnChromeAndPlacement() throws {
+        let html = """
+        <!doctype html><style>button{position:fixed;top:140px;left:100px;width:70px;height:36px}
+        #tip{position:fixed;inset:auto;top:99px;left:102px;width:64px;height:30px;box-sizing:border-box;margin:0;padding:3px;border:1px solid gray;background:rgb(12,34,56)}</style>
+        <button aria-describedby='tip'>Send</button><div id='tip' role='tooltip' popover='manual'>Hint</div>
+        """
+        let h = try makeHarness(sink: ScriptMessageSink(expectations: [:]), html: html)
+        defer { h.close() }
+        wait(for: [h.navigationExpectation], timeout: 3)
+        _ = try stringResult("document.querySelector('#tip').showPopover();'open'", in: h.webView)
+        settle(0.2)
+        let report = try dictionaryResult("(()=>{const t=document.querySelector('#tip'),s=getComputedStyle(t),r=t.getBoundingClientRect();return {left:r.left,top:r.top,bg:s.backgroundColor,border:s.borderTopWidth}})()", in: h.webView)
+        XCTAssertEqual(report["left"] as? Int, 102)
+        XCTAssertEqual(report["top"] as? Int, 99)
+        XCTAssertEqual(report["bg"] as? String, "rgb(12, 34, 56)")
+        XCTAssertEqual(report["border"] as? String, "1px")
+    }
+
+    func testHealthyWorkMenuIsNotDisplacedByTextClippedInsideItsScrollport() throws {
+        let html = """
+        <!doctype html><style>*{box-sizing:border-box}body{margin:0}form{position:absolute;top:20px;left:20px;width:380px}
+        #port{max-height:80px;overflow:auto}#long{height:3000px}button{height:36px}#files{position:fixed;top:160px;left:30px}</style>
+        <form><div id='port'><div id='long' contenteditable='true' role='textbox' aria-label='使用 ChatGPT Work'>Synthetic draft</div></div>
+        <button type='button' id='composer-plus-btn' aria-controls='files' onclick='document.getElementById("files").hidden=false'>+</button></form>
+        <div role='menu' id='files' hidden>添加照片和文件</div>
+        """
+        let h = try makeHarness(sink: ScriptMessageSink(expectations: [:]), html: html, includeComposerLayoutFix: true, includeWorkComposerSurfaceFix: true)
+        defer { h.close() }
+        wait(for: [h.navigationExpectation], timeout: 3)
+        _ = try stringResult("document.getElementById('composer-plus-btn').click();'open'", in: h.webView)
+        settle(0.2)
+        XCTAssertEqual(try stringResult("String(document.getElementById('files').getBoundingClientRect().top)", in: h.webView), "160")
+        XCTAssertEqual(try stringResult("document.getElementById('files').style.cssText", in: h.webView), "")
     }
 
     func testPopoverPreservesSelectionAndPositionsActionsWithoutStealingFocus() throws {

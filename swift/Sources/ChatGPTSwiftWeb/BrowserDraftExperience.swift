@@ -36,6 +36,20 @@ extension BrowserWindowController {
         }
     }
 
+    // The website switches mode without changing pathname or replacing the document.
+    nonisolated static let temporaryChatPredicate = "new URLSearchParams(location.search).getAll('temporary-chat').includes('true')"
+
+    nonisolated static func isTemporaryChat(_ url: URL?) -> Bool {
+        guard let url, let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return false }
+        return components.queryItems?.contains { $0.name == "temporary-chat" && $0.value == "true" } == true
+    }
+
+    static func localPagePath(_ url: URL?) -> String? {
+        guard let url, canInjectPromptContent(into: url), !isTemporaryChat(url) else { return nil }
+        let path = url.path.isEmpty ? "/" : url.path
+        return validDraftPath(path) ? path : nil
+    }
+
     func draftKey(for path: String) -> String { (isQuickWindow ? "quick:" : "") + path }
 
     nonisolated static func validDraftPath(_ path: String) -> Bool {
@@ -57,13 +71,14 @@ extension BrowserWindowController {
         draftNativeMessageCount += 1
         guard persistent else { draftNativeDropReason = "临时窗口"; return }
         guard !isDisposing, ProfileStore.pendingDataMutation == nil,
-              message.frameInfo.isMainFrame, Self.isTrustedChatGPTBridgeOrigin(message.frameInfo.securityOrigin),
+              message.webView === webView, message.frameInfo.isMainFrame, Self.isTrustedChatGPTBridgeOrigin(message.frameInfo.securityOrigin),
               let payload = message.body as? [String: Any], let path = payload["path"] as? String,
               Self.validDraftPath(path), let action = payload["action"] as? String else { draftNativeDropReason = "来源或载荷"; return }
         if action == "ready" { configureDraftExperience(); draftNativeDropReason = "ready"; return }
         // Page events can save a draft, but cannot delete it. In particular, an empty composer
         // or an arriving reply is never interpreted as a request to clear the local copy.
         guard action == "save" else { draftNativeDropReason = "未知动作"; return }
+        guard Self.localPagePath(webView.url) == path else { draftNativeDropReason = "临时聊天或页面已切换"; return }
         guard PromptDraftStore.isRestoreEnabled(),
               let text = payload["text"] as? String, text.count <= 200_000,
               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { draftNativeDropReason = "空输入或超限"; return }
@@ -75,18 +90,19 @@ extension BrowserWindowController {
     @objc func restoreSavedDraft(_ sender: Any?) {
         guard persistent, !isDisposing, ProfileStore.pendingDataMutation == nil,
               Self.canInjectPromptContent(into: webView.url) else { return }
-        let path = webView.url?.path.isEmpty == false ? webView.url!.path : "/"
+        if Self.isTemporaryChat(webView.url) { showToast("临时聊天不保存或恢复本机草稿"); return }
+        guard let path = Self.localPagePath(webView.url) else { return }
         let text = PromptDraftStore.draft(for: profileID, conversationID: draftKey(for: path))
         guard !text.isEmpty else { showToast("本页没有可恢复的本机草稿"); return }
         restoreDraft(text, path: path)
     }
 
     private func restoreDraft(_ text: String, path: String) {
-        guard Self.canInjectPromptContent(into: webView.url), !isDisposing else { return }
+        guard Self.localPagePath(webView.url) == path, !isDisposing else { return }
         let literal = String(data: (try? JSONEncoder().encode(path)) ?? Data(), encoding: .utf8) ?? "\"\""
         let script = "location.pathname === \(literal) ? \(Self.restorePromptDraftScript(text: text)) : ({restored:false, reason:'page changed'})"
         webView.evaluateJavaScript(script) { [weak self] result, error in
-            guard let self, !self.isDisposing else { return }
+            guard let self, !self.isDisposing, Self.localPagePath(self.webView.url) == path else { return }
             if let report = result as? [String: Any], report["restored"] as? Bool == true {
                 PromptDraftStore.saveDraft(text, profileID: self.profileID, conversationID: self.draftKey(for: path))
                 self.configureDraftExperience()
@@ -107,7 +123,11 @@ extension BrowserWindowController {
       if (!trusted || blocked() || window.__chatgptSwiftPromptDraftBridgeInstalled) return;
       window.__chatgptSwiftPromptDraftBridgeInstalled = true;
       const selector = '#prompt-textarea,textarea[data-testid="prompt-textarea"],[contenteditable="true"][data-testid="prompt-textarea"],[role="textbox"][contenteditable="true"]';
-      let composer = null, state = { enabled:window.__chatgptSwiftDraftEnabled !== false, pageStateEnabled:window.__chatgptSwiftPersistent !== false, path:location.pathname };
+      const temporaryChat = () => \#(temporaryChatPredicate);
+      // A SPA can reuse the same nonempty editor when the mode changes. Remember the
+      // element, not its contents; don't snapshot it until an ordinary input event.
+      const temporaryEditors = new WeakSet();
+      let composer = null, state = { enabled:window.__chatgptSwiftDraftEnabled !== false, pageStateEnabled:window.__chatgptSwiftPersistent !== false, path:location.pathname, temporary:temporaryChat() };
       let pendingInput = null, timer = 0, composing = false, bootstrap = null;
       const textOf = element => {
         if (!element) return '';
@@ -135,28 +155,34 @@ extension BrowserWindowController {
       const post = payload => { if (blocked()) return; try { window.webkit.messageHandlers.promptDraft.postMessage(payload); } catch (_) {} };
       const currentComposer = () => composer?.isConnected ? composer : document.getElementById('prompt-textarea') || document.querySelector(selector);
       const focusIfIdle = () => {
-        if (state.autofocus && !workModeActive() && composer && (!document.activeElement || document.activeElement === document.body)) composer.focus({preventScroll:true});
+        if (state.autofocus && !temporaryChat() && !workModeActive() && composer && (!document.activeElement || document.activeElement === document.body)) composer.focus({preventScroll:true});
       };
       const attach = () => {
         const next = document.getElementById('prompt-textarea') || document.querySelector(selector);
+        if (next && temporaryChat()) temporaryEditors.add(next);
         if (!next || next === composer) return;
         composer = next;
         bootstrap?.disconnect();
         focusIfIdle();
         post({action:'ready',path:location.pathname});
       };
+      const clearInput = () => {clearTimeout(timer);timer=0;pendingInput=null;};
       const flush = () => {
         clearTimeout(timer); timer = 0;
-        if (!state.enabled || composing || !pendingInput || blocked()) return;
+        if (!state.enabled || temporaryChat() || blocked()) { pendingInput = null; return; }
+        if (composing || !pendingInput) return;
         const input = pendingInput; pendingInput = null;
+        if (input.path !== location.pathname || temporaryEditors.has(input.element)) return;
         const text = textOf(input.element);
         if (!text.trim() || text.length > 200000) return;
         post({action:'save',text,path:input.path});
       };
       const onInput = event => {
-        if (!state.enabled || composing || event.isComposing) return;
         const target = event.target instanceof Element ? event.target.closest(selector) : null;
         if (!target) return;
+        if (temporaryChat()) { temporaryEditors.add(target); clearInput(); return; }
+        if (!state.enabled || composing || event.isComposing) return;
+        temporaryEditors.delete(target);
         composer = target;
         pendingInput = {element:target,path:location.pathname};
         clearTimeout(timer); timer = setTimeout(flush, 350);
@@ -179,7 +205,7 @@ extension BrowserWindowController {
       document.addEventListener('focusin',event => {if (event.target instanceof Element && event.target.closest(selector)) attach();});
       let scrollTarget=document.scrollingElement, scrollTimer=0, main=document.querySelector('main');
       const pageState=() => {
-        if (!state.pageStateEnabled || !scrollTarget || blocked()) return;
+        if (!state.pageStateEnabled || temporaryChat() || !scrollTarget || blocked()) return;
         const trail=[]; let target=scrollTarget;
         if (target !== document.scrollingElement) {
           while(target && target !== document.body && trail.length<24) {
@@ -192,6 +218,7 @@ extension BrowserWindowController {
         return result;
       };
       document.addEventListener('scroll',event => {
+        if (temporaryChat()) return;
         const target=event.target===document ? document.scrollingElement : event.target;
         if (!main?.isConnected) main=document.querySelector('main');
         if (!(target instanceof Element) || main && !main.contains(target) && !target.contains(main)) return;
@@ -201,14 +228,23 @@ extension BrowserWindowController {
       },{capture:true,passive:true});
       window.addEventListener('pagehide',pageState);
       window.__chatgptSwiftDraftUI={
-        diagnostics:() => ({enabled:state.enabled,composing,attached:!!composer?.isConnected,blocked:blocked(),workMode:workModeActive()}),
+        diagnostics:() => ({enabled:state.enabled && !temporaryChat(),composing,attached:!!composer?.isConnected,blocked:blocked(),workMode:workModeActive()}),
         configure:options => {
           if(options.path!==location.pathname) return;
-          if(state.path!==options.path) {flush();scrollTarget=document.scrollingElement;}
-          state=options; attach(); focusIfIdle();
+          const temporary=temporaryChat();
+          if(temporary || state.path!==options.path || state.temporary!==temporary) {
+            clearInput(); clearTimeout(scrollTimer); scrollTarget=document.scrollingElement;
+          }
+          if (!options.enabled) clearInput();
+          state={...options,temporary}; attach(); focusIfIdle();
         },
-        snapshot:() => ({path:location.pathname,text:textOf(currentComposer())}),
-        clear:() => {clearTimeout(timer);pendingInput=null;},
+        snapshot:() => {
+          const editor=currentComposer();
+          if (temporaryChat()) { if (editor) temporaryEditors.add(editor); return null; }
+          if (temporaryEditors.has(editor) && (editor.value || editor.textContent)) return null;
+          return {path:location.pathname,text:textOf(editor)};
+        },
+        clear:clearInput,
         flush,pageState
       };
       attach();

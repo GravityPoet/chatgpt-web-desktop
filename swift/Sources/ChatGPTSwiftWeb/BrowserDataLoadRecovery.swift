@@ -379,8 +379,13 @@ extension BrowserWindowController {
             guard let self, self.dataRecoveryCaptureGeneration == generation else { return }
             self.webView.evaluateJavaScript("""
             (() => {
-              const saved=window.__chatgptSwiftDraftUI?.snapshot(); if(saved) return saved;
-              const composer=document.querySelector('#prompt-textarea,textarea[data-testid="prompt-textarea"],[contenteditable="true"][data-testid="prompt-textarea"]');
+              if (\(Self.temporaryChatPredicate)) {
+                // Never return temporary text to native code. Don't silently reload a draft.
+                const editors=document.querySelectorAll('#prompt-textarea,textarea,[contenteditable="true"]');
+                return {path:location.pathname,temporary:true,empty:editors.length>0 && Array.from(editors).every(e=>!(e.value ?? e.textContent ?? '').length)};
+              }
+              const ui=window.__chatgptSwiftDraftUI; if(ui) return ui.snapshot();
+              const composer=document.querySelector('#prompt-textarea,textarea[data-testid="prompt-textarea"],[contenteditable="true"][data-testid="prompt-textarea"],[role="textbox"][contenteditable="true"]');
               return {path:location.pathname,text:composer?.value ?? composer?.innerText ?? ''};
             })()
             """) { [weak self] value, error in
@@ -397,8 +402,22 @@ extension BrowserWindowController {
                     self.showToast("暂时无法保存输入，当前页面已保留；稍后可再次重试")
                     return
                 }
-                guard let snapshot = value as? [String: Any], let text = snapshot["text"] as? String,
-                      snapshot["path"] as? String == original.path, text.count <= 200_000 else {
+                guard let snapshot = value as? [String: Any], snapshot["path"] as? String == original.path else {
+                    self.showToast("无法完整保存输入，当前页面已保留")
+                    return
+                }
+                let text: String
+                if Self.isTemporaryChat(original) || snapshot["temporary"] as? Bool == true {
+                    self.dataRecoveryDraft = nil
+                    self.dataVerificationReloadURL = nil
+                    guard Self.isTemporaryChat(original), snapshot["empty"] as? Bool == true else {
+                        self.showToast("临时聊天不备份草稿，当前页面已保留。处理输入后可再试。")
+                        return
+                    }
+                    text = ""
+                } else if let draft = snapshot["text"] as? String, draft.count <= 200_000 {
+                    text = draft
+                } else {
                     self.showToast("无法完整保存输入，当前页面已保留")
                     return
                 }
@@ -411,7 +430,7 @@ extension BrowserWindowController {
 
     func restoreDataRecoveryDraft(attempt: Int = 0) {
         guard let draft = dataRecoveryDraft, !isDisposing else { return }
-        guard webView.url == draft.url else { dataRecoveryDraft = nil; return }
+        guard webView.url == draft.url, !Self.isTemporaryChat(draft.url) else { dataRecoveryDraft = nil; return }
         webView.evaluateJavaScript(Self.restorePromptDraftScript(text: draft.text)) { [weak self] value, _ in
             guard let self, !self.isDisposing, self.webView.url == draft.url,
                   self.dataRecoveryDraft?.url == draft.url, self.dataRecoveryDraft?.text == draft.text else { return }

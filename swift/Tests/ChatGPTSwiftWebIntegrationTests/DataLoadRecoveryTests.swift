@@ -75,6 +75,25 @@ final class DataLoadRecoveryTests: XCTestCase {
         (view as? NSButton).map { [$0] } ?? view.subviews.flatMap { buttons(in: $0) }
     }
 
+    func testTemporaryRecoveryRetainsEditingPageInsteadOfCopyingDraftAndReloadsOnlyWhenEmpty() throws {
+        let controller = makeController()
+        defer { controller.dispose() }
+        let url = try XCTUnwrap(URL(string: "https://chatgpt.com/?temporary-chat=true"))
+        try evaluate("history.replaceState({},'', '/?temporary-chat=true'); document.querySelector('textarea').value='private fixture'; 'ready'", in: controller)
+        waitUntil { controller.webView.url == url }
+        let reload = RecoveryReloadDelegate(controller: controller, html: html)
+        controller.webView.navigationDelegate = reload
+        controller.reloadDataPagePreservingDraft()
+        waitUntil { !controller.dataRecoveryCapturePending }
+        XCTAssertEqual(reload.reloads, 0)
+        XCTAssertNil(controller.dataRecoveryDraft)
+        XCTAssertEqual(try evaluate("document.querySelector('textarea').value", in: controller) as? String, "private fixture")
+        try evaluate("document.querySelector('textarea').value='';'ready'", in: controller)
+        controller.reloadDataPagePreservingDraft()
+        waitUntil { reload.reloads == 1 && !controller.webView.isLoading }
+        XCTAssertNil(controller.dataRecoveryDraft)
+    }
+
     func testLateFailuresBeyondFirst240ControlsAreDetectedAndClearOnRecovery() throws {
         let controller = makeController()
         defer { controller.dispose() }

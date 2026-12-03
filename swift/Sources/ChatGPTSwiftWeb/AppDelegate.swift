@@ -547,6 +547,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
 
         let helpItem = NSMenuItem()
         let helpMenu = NSMenu(title: "帮助")
+        let signInHelpItem = helpMenu.addItem(withTitle: "通行密钥与登录…", action: #selector(showPasskeyHelp(_:)), keyEquivalent: "")
+        signInHelpItem.target = self
         let diagnosticsItem = helpMenu.addItem(withTitle: "诊断…", action: #selector(showDiagnosticsWindow(_:)), keyEquivalent: "")
         diagnosticsItem.target = self
         let releaseItem = helpMenu.addItem(withTitle: "打开发行页", action: #selector(openReleasePageAction(_:)), keyEquivalent: "")
@@ -687,6 +689,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
 
     @objc func showPreferencesWindow(_ sender: Any?) {
         openAppSettingsAction(sender)
+    }
+
+    @objc private func showPasskeyHelp(_ sender: Any?) {
+        presentInfo("登录选项由 OpenAI 和系统 WebKit 提供。此 App 未与 OpenAI 的通行密钥域名关联。如果通行密钥不可用，请在登录页选择“尝试其他方式”。若账号必须使用通行密钥，请在 Brave、Safari 或官方 App 中使用 ChatGPT；浏览器登录不会同步到此 App 的账号空间。")
     }
 
     @objc private func showDiagnosticsWindow(_ sender: Any?) {

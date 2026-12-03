@@ -1617,291 +1617,6 @@ let privacySignalsScript = """
 })();
 """
 
-let openAIPasskeyFallbackScript = """
-(() => {
-  if (window.__wkOpenAIPasskeyFallbackInstalled) return;
-
-  const trustedHost = (host) => {
-    const normalized = String(host || '').toLowerCase();
-    return normalized === 'chatgpt.com'
-      || normalized.endsWith('.chatgpt.com')
-      || normalized === 'chat.openai.com'
-      || normalized.endsWith('.chat.openai.com')
-      || normalized === 'openai.com'
-      || normalized.endsWith('.openai.com');
-  };
-
-  const authLikePage = () => {
-    const host = String(location.hostname || '').toLowerCase();
-    const path = String(location.pathname || '').toLowerCase();
-    return host === 'auth.openai.com'
-      || host === 'auth0.openai.com'
-      || host.startsWith('auth.')
-      || path.includes('/auth')
-      || path.includes('/login')
-      || path.includes('/signin')
-      || path.includes('/sign-in')
-      || path.includes('/credential')
-      || path.includes('/passkey')
-      || path.includes('/webauthn');
-  };
-
-  if (!trustedHost(location.hostname) || !authLikePage() || location.pathname.startsWith('/cdn-cgi/')) return;
-
-  try {
-    Object.defineProperty(window, '__wkOpenAIPasskeyFallbackInstalled', { value: true, configurable: false, writable: false });
-    Object.defineProperty(window, '__wkOpenAIPasskeyFallbackActive', { value: true, configurable: false, writable: false });
-  } catch (_) {}
-
-  const signalFallback = (reason) => {
-    try {
-      if (!window.__wkOpenAIPasskeyFallbackUsed) {
-        Object.defineProperty(window, '__wkOpenAIPasskeyFallbackUsed', { value: true, configurable: true, writable: false });
-      }
-      window.__wkOpenAIPasskeyFallbackReason = String(reason || 'passkey');
-      window.dispatchEvent(new CustomEvent('chatgpt-swift-passkey-fallback', { detail: { reason: window.__wkOpenAIPasskeyFallbackReason } }));
-    } catch (_) {}
-  };
-
-  const unsupportedError = () => {
-    try {
-      return new DOMException('Passkey is unavailable in this local WKWebView wrapper. Use another sign-in method.', 'NotAllowedError');
-    } catch (_) {
-      const error = new Error('Passkey is unavailable in this local WKWebView wrapper. Use another sign-in method.');
-      error.name = 'NotAllowedError';
-      return error;
-    }
-  };
-
-  try {
-    Reflect.deleteProperty(window, 'PublicKeyCredential');
-  } catch (_) {}
-
-  try {
-    if ('PublicKeyCredential' in window) {
-      Object.defineProperty(window, 'PublicKeyCredential', {
-        get: function () {
-          signalFallback('PublicKeyCredential');
-          return undefined;
-        },
-        configurable: true
-      });
-    }
-  } catch (_) {}
-
-  try {
-    const credentials = navigator.credentials;
-    if (!credentials) return;
-
-    const originalGet = typeof credentials.get === 'function' ? credentials.get.bind(credentials) : null;
-    const originalCreate = typeof credentials.create === 'function' ? credentials.create.bind(credentials) : null;
-
-    const hasPublicKeyRequest = (options) => {
-      try {
-        return !!options && typeof options === 'object' && 'publicKey' in options;
-      } catch (_) {
-        return false;
-      }
-    };
-
-    const get = function get(options) {
-      if (hasPublicKeyRequest(options)) {
-        signalFallback('navigator.credentials.get(publicKey)');
-        return Promise.reject(unsupportedError());
-      }
-      return originalGet ? originalGet(options) : Promise.reject(unsupportedError());
-    };
-
-    const create = function create(options) {
-      if (hasPublicKeyRequest(options)) {
-        signalFallback('navigator.credentials.create(publicKey)');
-        return Promise.reject(unsupportedError());
-      }
-      return originalCreate ? originalCreate(options) : Promise.reject(unsupportedError());
-    };
-
-    try {
-      Object.defineProperty(credentials, 'get', { value: get, configurable: true, writable: true });
-    } catch (_) {
-      try { credentials.get = get; } catch (_) {}
-    }
-    try {
-      Object.defineProperty(credentials, 'create', { value: create, configurable: true, writable: true });
-    } catch (_) {
-      try { credentials.create = create; } catch (_) {}
-    }
-  } catch (_) {}
-})();
-"""
-
-let passkeyLimitationNoticeScript = """
-(() => {
-  if (window.__wkPasskeyLimitationNoticeInstalled) return;
-  try {
-    Object.defineProperty(window, '__wkPasskeyLimitationNoticeInstalled', { value: true, configurable: false, writable: false });
-  } catch (_) {}
-
-  const trustedHost = (host) => {
-    const normalized = String(host || '').toLowerCase();
-    return normalized === 'chatgpt.com'
-      || normalized.endsWith('.chatgpt.com')
-      || normalized === 'chat.openai.com'
-      || normalized.endsWith('.chat.openai.com')
-      || normalized === 'openai.com'
-      || normalized.endsWith('.openai.com');
-  };
-
-  const fallbackActive = () => !!window.__wkOpenAIPasskeyFallbackActive;
-  const fallbackUsed = () => !!window.__wkOpenAIPasskeyFallbackUsed;
-  const pageLooksLikeCloudflareChallenge = () => {
-    if (location.pathname.startsWith('/cdn-cgi/challenge-platform/')) return true;
-    return !!document.querySelector([
-      'iframe[src*="challenges.cloudflare.com"]',
-      '.cf-turnstile',
-      '#cf-challenge-running',
-      '#challenge-stage',
-      '[data-cf-challenge]'
-    ].join(','));
-  };
-  const authLikePage = () => {
-    const host = String(location.hostname || '').toLowerCase();
-    const path = String(location.pathname || '').toLowerCase();
-    return host === 'auth.openai.com'
-      || host === 'auth0.openai.com'
-      || host.startsWith('auth.')
-      || path.includes('/auth')
-      || path.includes('/login')
-      || path.includes('/signin')
-      || path.includes('/sign-in')
-      || path.includes('/credential')
-      || path.includes('/passkey')
-      || path.includes('/webauthn');
-  };
-
-  if (!trustedHost(location.hostname) || !authLikePage() || pageLooksLikeCloudflareChallenge()) return;
-
-  const pageLooksLikePasskey = () => {
-    const href = String(location.href || '').toLowerCase();
-    const text = String(document.body ? document.body.innerText || '' : '').toLowerCase();
-    const urlSignal = href.includes('passkey')
-      || href.includes('webauthn')
-      || href.includes('security_key')
-      || href.includes('publickeycredential')
-      || href.includes('credential');
-    const textSignal = text.includes('使用密钥继续')
-      || text.includes('通行密钥')
-      || text.includes('帐户的密钥')
-      || text.includes('账户的密钥')
-      || text.includes('passkey to continue')
-      || text.includes('continue with passkey')
-      || text.includes('use your passkey')
-      || text.includes('we found a passkey')
-      || text.includes('security key to continue')
-      || text.includes('use your security key');
-    return urlSignal || textSignal;
-  };
-
-  const pageLooksLikeAuthFallback = () => {
-    const href = String(location.href || '').toLowerCase();
-    return fallbackActive() && (
-      fallbackUsed()
-      || href.includes('auth')
-      || href.includes('login')
-      || href.includes('signin')
-      || href.includes('verify')
-      || href.includes('verification')
-      || href.includes('continue')
-      || href.includes('credential')
-      || href.includes('passkey')
-      || href.includes('webauthn')
-    );
-  };
-
-  const showNotice = () => {
-    if (pageLooksLikeCloudflareChallenge()) return;
-    if (!trustedHost(location.hostname) || (!pageLooksLikePasskey() && !pageLooksLikeAuthFallback())) return;
-    if (document.getElementById('chatgpt-swift-passkey-notice')) return;
-    if (!document.body || window.__wkPasskeyLimitationNoticeDismissed) return;
-
-    const notice = document.createElement('aside');
-    notice.id = 'chatgpt-swift-passkey-notice';
-    notice.setAttribute('role', 'status');
-    notice.style.cssText = [
-      'position:fixed',
-      'top:18px',
-      'left:50%',
-      'transform:translateX(-50%)',
-      'z-index:2147483647',
-      'box-sizing:border-box',
-      'width:min(760px,calc(100vw - 32px))',
-      'padding:14px 44px 14px 16px',
-      'border:1px solid rgba(255,255,255,.16)',
-      'border-radius:10px',
-      'background:rgba(17,17,17,.96)',
-      'color:#fff',
-      'box-shadow:0 14px 40px rgba(0,0,0,.22)',
-      'font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif',
-      'text-align:left'
-    ].join(';');
-
-    const title = document.createElement('div');
-    title.textContent = fallbackActive()
-      ? (fallbackUsed() ? '已阻止这个页面调用 passkey / WebAuthn。' : '已为这个本地 WKWebView 关闭 passkey / WebAuthn。')
-      : '这个本地 WKWebView wrapper 不能使用 chatgpt.com / openai.com 的 Apple 通行密钥。';
-    title.style.cssText = 'font-weight:650;margin:0 0 4px';
-    notice.appendChild(title);
-
-    const detail = document.createElement('div');
-    detail.textContent = fallbackActive()
-      ? '请继续使用邮箱验证码、密码或“尝试其他方法”。如必须用通行密钥，请改用 Safari、Chrome 或官方 ChatGPT App。'
-      : '请点“尝试其他方法”，或用 Safari、Chrome、官方 ChatGPT App 完成 passkey 登录。';
-    detail.style.cssText = 'color:rgba(255,255,255,.78);margin:0';
-    notice.appendChild(detail);
-
-    const close = document.createElement('button');
-    close.type = 'button';
-    close.setAttribute('aria-label', '关闭提示');
-    close.textContent = '×';
-    close.style.cssText = [
-      'position:absolute',
-      'top:8px',
-      'right:10px',
-      'width:28px',
-      'height:28px',
-      'border:0',
-      'border-radius:999px',
-      'background:rgba(255,255,255,.12)',
-      'color:#fff',
-      'font:20px/26px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif',
-      'cursor:pointer'
-    ].join(';');
-    close.addEventListener('click', () => {
-      window.__wkPasskeyLimitationNoticeDismissed = true;
-      notice.remove();
-    });
-    notice.appendChild(close);
-
-    document.body.appendChild(notice);
-  };
-
-  const schedule = () => window.requestAnimationFrame(showNotice);
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', schedule, { once: true });
-  } else {
-    schedule();
-  }
-  window.addEventListener('chatgpt-swift-passkey-fallback', schedule);
-  window.setTimeout(schedule, 1000);
-  window.setTimeout(schedule, 3000);
-
-  try {
-    const observer = new MutationObserver(schedule);
-    observer.observe(document.documentElement, { childList: true, subtree: true });
-    window.setTimeout(() => observer.disconnect(), 15000);
-  } catch (_) {}
-})();
-"""
-
 // Recover only the archive modal that remains visible after its own close handler has settled.
 // Leave the site's DOM and history alone; native WebKit reloads the parent when recovery is needed.
 let chatDialogDismissalRecoveryScript = #"""
@@ -2181,19 +1896,8 @@ let workComposerSurfaceFixScript = #"""
   const selector = '[role="textbox"][contenteditable="true"][aria-label*="Work" i], [role="textbox"][contenteditable="true"][aria-label*="工作"]';
   const style = document.createElement('style');
   style.id = 'chatgpt-swift-work-composer-surface';
-  style.textContent = `
-    [data-chatgpt-swift-work-surface="active"] button,
-    [data-chatgpt-swift-work-surface="active"] [role="button"],
-    [data-chatgpt-swift-work-surface="active"] [role="combobox"] {
-      opacity: 1 !important;
-      visibility: visible !important;
-      filter: none !important;
-      z-index: 12 !important;
-      -webkit-text-fill-color: currentColor !important;
-      transform: translateZ(0) !important;
-      will-change: transform !important;
-    }
-  `;
+  // Repair anchor visibility only. Never override a site's hidden, disabled or loading state.
+  style.textContent = '[data-chatgpt-swift-work-paint] { position-visibility:always !important; }';
   (document.head || document.documentElement).appendChild(style);
   const visible = element => {
     if (!element?.isConnected || element.closest('[hidden],[inert],[aria-hidden="true"],[data-state="closed"]')) return false;
@@ -2211,32 +1915,9 @@ let workComposerSurfaceFixScript = #"""
     }
     return result;
   };
-  const saved = new Map();
+  let painted = new Set();
   let activeShell = null, timer = 0;
-  const remember = (element, property) => {
-    let values = saved.get(element);
-    if (!values) { values = new Map(); saved.set(element, values); }
-    if (!values.has(property)) values.set(property, [element.style.getPropertyValue(property), element.style.getPropertyPriority(property)]);
-  };
-  const write = (element, property, value) => {
-    remember(element, property);
-    if (element.style.getPropertyValue(property) !== value || element.style.getPropertyPriority(property) !== 'important') {
-      element.style.setProperty(property, value, 'important');
-    }
-  };
-  const restore = () => {
-    for (const [element, values] of saved) {
-      for (const [property, [value, priority]] of values) {
-        if (value) element.style.setProperty(property, value, priority);
-        else element.style.removeProperty(property);
-      }
-      element.removeAttribute('data-chatgpt-swift-work-surface');
-    }
-    saved.clear(); activeShell = null;
-  };
   const controls = 'button,[role="button"],[role="combobox"],[aria-haspopup]';
-  const isFooterControl = n => n.matches('[data-testid="send-button"],[data-testid="stop-button"]') ||
-    /模型|推理|听写|发送|语音|model|reason|dictate|send|voice/i.test(n.getAttribute('aria-label') || n.textContent?.trim() || '');
   const findShell = editor => {
     // The ink of a long draft can be thousands of pixels taller than its shell.
     // Find the shared editor/footer ancestor instead of comparing those heights.
@@ -2251,69 +1932,30 @@ let workComposerSurfaceFixScript = #"""
   const sync = () => {
     timer = 0;
     const editor = Array.from(document.querySelectorAll(selector)).find(visible);
-    if (!editor) { if (activeShell) restore(); return; }
-    const shell = findShell(editor);
-    if (!shell) { if (activeShell) restore(); return; }
-    if (activeShell && activeShell !== shell) restore();
-    activeShell = shell;
-    shell.setAttribute('data-chatgpt-swift-work-surface', 'active');
-    write(editor, 'position-visibility', 'always');
-    const rect = shell.getBoundingClientRect();
-    for (const ancestor of ancestors(editor)) {
-      if (getComputedStyle(ancestor).display !== 'contents') write(ancestor, 'position-visibility', 'always');
-    }
-    const allControls = Array.from(shell.querySelectorAll(controls));
-    const controlVisible = element => {
-      if (!element?.isConnected) return false;
-      const r=element.getBoundingClientRect(), s=getComputedStyle(element);
-      return r.width>1 && r.height>1 && s.display!=='none' && s.visibility!=='hidden' && s.opacity!=='0';
-    };
-    for (const control of allControls.filter(controlVisible).filter(isFooterControl)) {
-      const r = control.getBoundingClientRect();
-      if (r.left < rect.left - 8 || r.right > rect.right + 8 || r.top < rect.top || r.bottom > rect.bottom + 12) continue;
-      for (let parent = control.parentElement, depth = 0; parent && depth < 5; parent = parent.parentElement, depth++) {
-        if (parent === shell.parentElement) break;
-        write(parent, 'z-index', '12');
-        write(parent, 'position-visibility', 'always');
-        write(parent, 'opacity', '1');
-        write(parent, 'visibility', 'visible');
-        write(parent, 'filter', 'none');
-      }
-      write(control, 'opacity', '1');
-      write(control, 'visibility', 'visible');
-      write(control, 'filter', 'none');
-      write(control, 'z-index', '12');
-      write(control, 'position-visibility', 'always');
-      for (const child of control.querySelectorAll('*')) {
-        const childStyle = getComputedStyle(child);
-        if (childStyle.visibility === 'hidden' || childStyle.display === 'none' || childStyle.opacity === '0') continue;
-        write(child, 'transform', 'translateZ(0)');
-      }
-    }
+    activeShell = editor ? findShell(editor) : null;
+    const next = new Set(activeShell ? [editor,...ancestors(editor)].filter(el =>
+      !el.matches('html,body,main,[role="main"]') && getComputedStyle(el).display !== 'contents') : []);
+    for (const el of painted) if (!next.has(el)) el.removeAttribute('data-chatgpt-swift-work-paint');
+    for (const el of next) if (!painted.has(el)) el.setAttribute('data-chatgpt-swift-work-paint','');
+    painted = next;
   };
   const schedule = () => { if (!timer) timer = setTimeout(sync, 0); };
-  const repaint = () => {
-    if (!activeShell?.isConnected) return;
-    void activeShell.offsetHeight;
-    if (getComputedStyle(activeShell).transform === 'none') write(activeShell, 'transform', 'translateZ(0)');
-    requestAnimationFrame(() => { if (activeShell?.isConnected) void activeShell.getBoundingClientRect(); });
-  };
   const observer = new MutationObserver(schedule);
   observer.observe(document.documentElement, { childList:true, subtree:true, attributes:true,
     attributeFilter:['aria-label','class','style','hidden','aria-hidden','data-state'] });
   window.addEventListener('resize', schedule);
   window.visualViewport?.addEventListener('resize', schedule);
-  document.addEventListener('toggle', () => { schedule(); setTimeout(repaint, 0); }, true);
-  document.addEventListener('click', () => { schedule(); setTimeout(repaint, 0); }, true);
   window.__chatgptSwiftWorkComposerSurfaceFix = { sync, diagnostics: () => ({
     active:!!activeShell?.isConnected,
-    marked:activeShell?.getAttribute('data-chatgpt-swift-work-surface') || '',
+    marked:activeShell?.isConnected ? 'active' : '',
     rect:activeShell ? (() => { const r=activeShell.getBoundingClientRect(); return [Math.round(r.x),Math.round(r.y),Math.round(r.width),Math.round(r.height)]; })() : null
   })};
-  sync(); repaint();
+  sync();
   window.addEventListener('pagehide', event => {
     if (event.persisted) return; // The same document and its scripts resume on Back.
-    clearTimeout(timer); observer.disconnect(); restore(); style.remove();
+    clearTimeout(timer); observer.disconnect();
+    for (const el of painted) el.removeAttribute('data-chatgpt-swift-work-paint');
+    painted.clear(); activeShell=null; style.remove();
   });
   window.addEventListener('pageshow', schedule);
 })();
@@ -2396,11 +2038,17 @@ let composerPlusPopoverFixScript = #"""
     if (!composer || !menus.length) { watchSizes([]); return; }
     // Read phase: batch all geometry reads before any style write to avoid
     // interleaved read/write layout thrash across menus.
-    const anchor = trigger.getBoundingClientRect(), editor = composer.editor.getBoundingClientRect();
+    const anchor = trigger.getBoundingClientRect(), ink = composer.editor.getBoundingClientRect();
+    const editor = {left:ink.left,right:ink.right,top:ink.top,bottom:ink.bottom};
+    // Reserve only visible text; a long Work document can be far taller than its scrollport.
+    for (let p=composer.editor.parentElement; p && composer.element.contains(p); p=p.parentElement) {
+      const s=getComputedStyle(p);
+      if (s.display==='contents' || s.overflowY==='visible') continue;
+      const r=p.getBoundingClientRect(); editor.top=Math.max(editor.top,r.top); editor.bottom=Math.min(editor.bottom,r.bottom);
+    }
     const view = window.visualViewport;
-    const bounds = {left:(view?.offsetLeft || 0)+12,top:(view?.offsetTop || 0)+12,
-      right:(view?.offsetLeft || 0)+(view?.width || innerWidth)-12,
-      bottom:(view?.offsetTop || 0)+(view?.height || innerHeight)-12};
+    const x=view?.offsetLeft || 0, y=view?.offsetTop || 0, right=x+(view?.width || innerWidth), bottom=y+(view?.height || innerHeight);
+    const bounds = {left:x+12,top:y+12,right:right-12,bottom:bottom-12};
     // Reserve the whole editable region, not just the bottom-row plus button.
     const below = Math.max(anchor.bottom, editor.bottom) + 8;
     const above = Math.min(anchor.top, editor.top) - 8;
@@ -2408,6 +2056,14 @@ let composerPlusPopoverFixScript = #"""
     const plans = [];
     for (const {box,content} of menus) {
       const before = box.getBoundingClientRect();
+      if (!saved.has(box)) {
+        // A healthy site menu can be above, below or beside the editor. Don't
+        // replace its native anchor, animation or scroll limits just for a different alignment.
+        const overlaps = r => before.right > r.left && before.left < r.right && before.bottom > r.top && before.top < r.bottom;
+        const inside = before.left >= x-1 && before.top >= y-1 && before.right <= right+1 && before.bottom <= bottom+1;
+        const clipped = [box,content].some(el => el.scrollHeight > el.clientHeight+1 && /hidden|clip/.test(getComputedStyle(el).overflowY));
+        if (inside && !clipped && !overlaps(anchor) && !overlaps(editor)) continue;
+      }
       const scaleX = before.width / (box.offsetWidth || before.width);
       const scaleY = before.height / (box.offsetHeight || before.height);
       const naturalHeight = Math.max(box.scrollHeight, content.scrollHeight, box.offsetHeight) * scaleY;
@@ -2591,14 +2247,13 @@ let popoverChromeFixScript = #"""
   const style = document.createElement('style');
   style.id = 'chatgpt-swift-popover-chrome';
   style.textContent = `
-    ${panelSelector} {
-      border: 0 !important; outline: none !important; padding: 0 !important;
+    [data-swift-popover-polyfill-shell] {
+      border: 0 !important; padding: 0 !important;
       background: transparent !important; box-shadow: none !important;
     }
-    [role="tooltip"], [role="tooltip"] * {
+    [data-swift-popover-positioned="tooltip"], [data-swift-popover-positioned="tooltip"] * {
       pointer-events: none !important;
     }
-    [data-radix-popper-content-wrapper]:has([role="tooltip"]) { pointer-events: none !important; }
     [data-swift-popover-positioned] {
       position: fixed !important; inset: auto !important; margin: 0 !important;
       left: var(--swift-popover-x) !important; top: var(--swift-popover-y) !important;
@@ -2608,7 +2263,8 @@ let popoverChromeFixScript = #"""
     }
   `;
   (document.head || document.documentElement).appendChild(style);
-  const open = el => el.isConnected && (el.classList.contains(':popover-open') || el.matches(':popover-open'));
+  const nativePopover = CSS.supports('selector(:popover-open)');
+  const open = el => el.isConnected && (el.classList.contains(':popover-open') || (nativePopover && el.matches(':popover-open')));
   const rectSummary = r => r ? {x:r.x,y:r.y,w:r.width,h:r.height} : null;
   const selectedRect = () => {
     const s = getSelection();
@@ -2627,14 +2283,14 @@ let popoverChromeFixScript = #"""
       const anchor = candidates.find(x => x !== el && getComputedStyle(x).getPropertyValue('anchor-name').split(/[,\s]+/).includes(name));
       if (anchor) return anchor.getBoundingClientRect();
     }
-    // Some page versions assign the anchor through a CSS rule on a sibling button.
-    const trigger = el.parentElement.querySelector('button[aria-describedby],#composer-plus-btn');
+    const trigger = el.id && document.querySelector('[aria-describedby~="'+CSS.escape(el.id)+'"]');
     return trigger ? trigger.getBoundingClientRect() : null;
   };
   const positioned = new Set();
   let hasOpenPanel = false;
   const clearPosition = el => {
     el.removeAttribute('data-swift-popover-positioned');
+    el.removeAttribute('data-swift-popover-polyfill-shell');
     el.style.removeProperty('--swift-popover-x'); el.style.removeProperty('--swift-popover-y');
     positioned.delete(el);
   };
@@ -2644,6 +2300,13 @@ let popoverChromeFixScript = #"""
     const maxX = minX + (view?.width || innerWidth) - 16, maxY = minY + (view?.height || innerHeight) - 16;
     if (anchor.bottom < minY || anchor.top > maxY) return;
     if (!positioned.has(el)) {
+      const b=el.getBoundingClientRect();
+      const inside=b.left>=(view?.offsetLeft || 0)-1 && b.top>=(view?.offsetTop || 0)-1 &&
+        b.right<=(view?.offsetLeft || 0)+(view?.width || innerWidth)+1 && b.bottom<=(view?.offsetTop || 0)+(view?.height || innerHeight)+1;
+      const clear=b.bottom<=anchor.top+1 || b.top>=anchor.bottom-1 || b.right<=anchor.left+1 || b.left>=anchor.right-1;
+      const polyfillShell=el.classList.contains(':popover-open') && Math.abs(b.left+b.right-innerWidth)<2 && Math.abs(b.top+b.bottom-innerHeight)<2;
+      if (!polyfillShell && inside && clear) return;
+      if (el.classList.contains(':popover-open')) el.setAttribute('data-swift-popover-polyfill-shell','');
       el.style.setProperty('--swift-popover-x','0px'); el.style.setProperty('--swift-popover-y','0px');
       el.setAttribute('data-swift-popover-positioned',kind);
     }
@@ -2707,7 +2370,7 @@ let popoverChromeFixScript = #"""
     timer = setTimeout(() => { timer=0; reposition(); },0);
   };
   document.addEventListener('beforetoggle',event => {
-    if (event.newState !== 'open' || !event.target.matches?.(selectionPanel) || !selectedRect()) return;
+    if ((nativePopover && event.isTrusted) || event.newState !== 'open' || !event.target.matches?.(selectionPanel) || !selectedRect()) return;
     // The polyfill searches tabindex, including ordinary buttons, synchronously after beforetoggle.
     // Restore every attribute before the next event so click and keyboard navigation remain native.
     const elements = [event.target,...event.target.querySelectorAll('button,a[href],input,select,textarea,[tabindex],[autofocus]')];

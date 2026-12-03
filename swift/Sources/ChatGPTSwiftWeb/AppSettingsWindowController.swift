@@ -254,7 +254,7 @@ final class AppSettingsWindowController: NSWindowController {
         addKeyValue("当前空间首页", state.homepage)
         addToggle(
             "在本机保留输入草稿",
-            detail: "后台保存最近输入，不显示聊天提示，不因收到回复而删除。需要时从“编辑”菜单恢复或清除。",
+            detail: "仅在普通聊天和工作模式保存最近输入，临时聊天和无痕窗口不保存或恢复本机草稿。可从“编辑”菜单恢复或清除已保存的草稿。",
             state: state.promptDraftRestoreEnabled,
             action: #selector(togglePromptDraftRestore(_:))
         )

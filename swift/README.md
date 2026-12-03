@@ -16,6 +16,8 @@ OpenAI 已在 2026 年 7 月 9 日推出把 Chat、Work 和 Codex 合并到一�
 - 慢加载会收敛到 toolbar 状态；白屏、WebKit 渲染进程重启和加载失败才显示原生状态层，并尽量自动恢复
 - Cloudflare 挑战期间暂停草稿、回答状态和页面辅助监听，保留挑战 Cookie 与页面自身脚本的稳定执行环境
 - 本机输入草稿静默保存：按账号空间和会话保留最近输入，正常聊天不添加提示或改变输入框布局；收到回复、输入框变空或关闭保存开关都不会清除本机副本。在“编辑 → 恢复本页保存的草稿”主动恢复，不覆盖已有输入；仅主动清除时删除，支持撤销
+- 官网「临时聊天」与 App 的无痕窗口均不使用本机草稿库。临时模式不会覆盖普通首页的草稿，也不会把普通草稿填入临时输入框。旧版保存的首页草稿无法区分来源，升级不会自动删除。
+- 官网登录保留 WebKit 原生 WebAuthn，不屏蔽通行密钥 API。本 App 未关联 OpenAI 的通行密钥域名，不能保证在内嵌页面使用通行密钥。可在「帮助 → 通行密钥与登录…」查看备用方式；浏览器与本 App 的登录状态独立。参见 [Apple 的 WKWebView 通行密钥要求](https://developer.apple.com/documentation/authenticationservices/supporting-passkeys) 和 [OpenAI 登录帮助](https://help.openai.com/en/articles/20001039-passkeys-to-secure-your-openai-account)。
 - 可选后台完成通知：窗口不在前台时，检测到网页回复从生成中变为空闲后发送 macOS 通知
 - 可把 Apple Notes 列表中当前选中的第一条备忘录标题和完整正文插入 ChatGPT 输入框；不会自动发送
 - 标准 `设置…` 窗口，集中展示通用、隐私、备忘录和分发状态

@@ -4,18 +4,17 @@ import WebKit
 extension BrowserWindowController {
     func handlePageStateMessage(_ message: WKScriptMessage) {
         guard persistent, !isQuickWindow, !isDisposing, ProfileStore.pendingDataMutation == nil,
-              message.frameInfo.isMainFrame, Self.isTrustedChatGPTBridgeOrigin(message.frameInfo.securityOrigin),
+              message.webView === webView, message.frameInfo.isMainFrame, Self.isTrustedChatGPTBridgeOrigin(message.frameInfo.securityOrigin),
               let payload = message.body as? [String: Any], let path = payload["path"] as? String,
-              path == (webView.url?.path.isEmpty == false ? webView.url?.path : "/"),
+              Self.localPagePath(webView.url) == path,
               let top = payload["scrollTop"] as? Double, let trail = payload["trail"] as? [Int] else { return }
         ProfileSessionStore.save(ProfilePageState(path: path, scrollTop: top, trail: trail), profileID: profileID ?? defaultProfileID)
     }
 
     func capturePageState(completion: @escaping () -> Void) {
         persistMainWindowFrame()
-        guard persistent, !isDisposing, Self.canInjectPromptContent(into: webView.url),
+        guard persistent, !isDisposing, let path = Self.localPagePath(webView.url),
               ProfileStore.pendingDataMutation == nil else { completion(); return }
-        let path = webView.url?.path.isEmpty == false ? webView.url!.path : "/"
         let id = profileID ?? defaultProfileID
         if !isQuickWindow, ProfileSessionStore.load(profileID: id)?.path != path {
             ProfileSessionStore.save(ProfilePageState(path: path), profileID: id)
@@ -30,7 +29,7 @@ extension BrowserWindowController {
         }
         webView.evaluateJavaScript("(() => { const ui = window.__chatgptSwiftDraftUI; ui?.flush(); ui?.pageState(); return ui?.snapshot() || null; })()") { [weak self] result, _ in
             guard !finished, let self, !self.isDisposing else { finish(); return }
-            if PromptDraftStore.isRestoreEnabled(), let snapshot = result as? [String: Any],
+            if Self.localPagePath(self.webView.url) == path, PromptDraftStore.isRestoreEnabled(), let snapshot = result as? [String: Any],
                let capturedPath = snapshot["path"] as? String, capturedPath == path,
                snapshot["pending"] as? Bool != true, let text = snapshot["text"] as? String,
                !text.isEmpty, text.count <= 200_000 {
@@ -42,9 +41,9 @@ extension BrowserWindowController {
     }
 
     func restorePagePosition() {
-        guard persistent, !isQuickWindow, !isDisposing, Self.canInjectPromptContent(into: webView.url),
+        guard persistent, !isQuickWindow, !isDisposing,
               let state = ProfileSessionStore.load(profileID: profileID ?? defaultProfileID),
-              state.path == (webView.url?.path.isEmpty == false ? webView.url?.path : "/"), state.scrollTop > 0,
+              Self.localPagePath(webView.url) == state.path, state.scrollTop > 0,
               let data = try? JSONEncoder().encode(state), let json = String(data: data, encoding: .utf8) else { return }
         webView.evaluateJavaScript(Self.restorePagePositionScript(json: json), completionHandler: nil)
     }
@@ -60,7 +59,7 @@ extension BrowserWindowController {
           window.addEventListener('keydown', cancel, true);
           window.addEventListener('pointerdown', cancel, true);
           const restore = () => {
-            if (canceled || location.pathname !== state.path || ++attempts > 8) { cleanup(); return; }
+            if (canceled || \(temporaryChatPredicate) || location.pathname !== state.path || ++attempts > 8) { cleanup(); return; }
             let target = state.trail.length ? document.body : document.scrollingElement;
             for (const index of state.trail) target = target?.children[index];
             const main = document.querySelector('main');
