@@ -1974,7 +1974,7 @@ let composerLayoutFixScript = #"""
     !!document.querySelector('iframe[src*="challenges.cloudflare.com"],.cf-turnstile,#cf-challenge-running,#challenge-stage,[data-cf-challenge]');
   const selector = '#prompt-textarea,textarea[data-testid="prompt-textarea"],[contenteditable="true"][data-testid="prompt-textarea"],[role="textbox"][contenteditable="true"]';
   const controlSelector = '#composer-plus-btn,button[data-testid="composer-plus-btn"],button[data-testid="send-button"],button[aria-label*="添加"],button[aria-label*="模型"],button[aria-label*="听写"],button[aria-label*="发送"],button[aria-label*="Send"],button[aria-label*="Dictate"]';
-  const ensureScrollbarStyle = () => {
+  const ensureLayoutStyle = () => {
     if (document.getElementById('chatgpt-swift-composer-scrollbar-style')) return;
     const style = document.createElement('style');
     style.id = 'chatgpt-swift-composer-scrollbar-style';
@@ -1987,45 +1987,15 @@ let composerLayoutFixScript = #"""
         white-space:pre-wrap !important; overflow-wrap:anywhere !important; overflow-x:hidden !important; overflow-y:auto !important;
       }
       textarea[data-chatgpt-swift-composer-layout="active"] { height:var(--chatgpt-swift-textarea-height, auto) !important; }
-      [data-chatgpt-swift-scrollbar-host] { position:relative !important; }
-      [data-chatgpt-swift-composer-layout="active"]::-webkit-scrollbar {
-        width: 14px !important;
-        height: 14px !important;
+      [data-chatgpt-swift-composer-scrollport] { overscroll-behavior-y:contain !important; scrollbar-width:auto !important; }
+      [data-chatgpt-swift-composer-scrollport]::-webkit-scrollbar { display:block !important; width:10px !important; }
+      [data-chatgpt-swift-composer-scrollport]::-webkit-scrollbar-track { background:transparent; }
+      [data-chatgpt-swift-composer-scrollport]::-webkit-scrollbar-thumb {
+        background:rgba(128,128,128,.65); background-clip:padding-box; border:2px solid transparent; border-radius:999px;
       }
-      [data-chatgpt-swift-composer-layout="active"]::-webkit-scrollbar-track {
-        background: transparent !important;
-        border-radius: 999px !important;
-      }
-      [data-chatgpt-swift-composer-layout="active"]::-webkit-scrollbar-thumb {
-        min-height: 42px !important;
-        background: rgba(0,0,0,.42) !important;
-        border: 2px solid transparent !important;
-        border-radius: 999px !important;
-        background-clip: content-box !important;
-      }
-      [data-chatgpt-swift-composer-layout="active"]::-webkit-scrollbar-thumb:hover {
-        background: rgba(0,0,0,.58) !important;
-        background-clip: content-box !important;
-      }
-      #chatgpt-swift-composer-scrollbar {
-        position: absolute !important;
-        top: 12px !important;
-        right: 8px !important;
-        bottom: 52px !important;
-        width: 10px !important;
-        z-index: 2147483000 !important;
-        border-radius: 999px !important;
-        background: transparent !important;
-        pointer-events: none !important;
-      }
-      #chatgpt-swift-composer-scrollbar > div {
-        width: 10px !important;
-        min-height: 36px !important;
-        border-radius: 999px !important;
-        background: rgba(0,0,0,.34) !important;
-      }
-      #chatgpt-swift-composer-scrollbar[hidden] {
-        display: none !important;
+      [data-chatgpt-swift-work-limit] {
+        box-sizing:border-box !important; max-height:min(220px,46vh) !important; min-height:0 !important;
+        overflow-y:auto !important; overflow-x:hidden !important;
       }
     `;
     (document.head || document.documentElement).appendChild(style);
@@ -2038,22 +2008,24 @@ let composerLayoutFixScript = #"""
   };
   const textOf = el => el instanceof HTMLTextAreaElement ? el.value : el.textContent || '';
   const findEditor = () => {
+    const expanded = document.querySelector('[aria-modal="true"] [role="textbox"][contenteditable="true"],dialog[open] [role="textbox"][contenteditable="true"]');
+    if (visible(expanded) && isWorkEditor(expanded)) return expanded;
     const primary = document.getElementById('prompt-textarea');
     return visible(primary) ? primary : Array.from(document.querySelectorAll(selector)).find(visible);
   };
   const isWorkEditor = editor => /(?:工作|work)/i.test(String(editor?.getAttribute('aria-label') || ''));
-  let activeEditor = null, activeChain = [], scheduled = 0, activeShell = null, activeScrollbar = null;
+  let activeEditor = null, activeChain = [], activeWork = false, scheduled = 0, scrollport = null;
   let textareaValue = null, textareaWidth = 0, revealAfterInput = false;
-  const removeScrollbar = () => {
-    activeEditor?.removeEventListener('scroll', updateScrollbar);
-    activeScrollbar?.remove();
-    activeShell?.removeAttribute('data-chatgpt-swift-scrollbar-host');
-    activeScrollbar = null;
-    activeShell = null;
+  const useScrollport = port => {
+    if (scrollport === port) return;
+    scrollport?.removeAttribute('data-chatgpt-swift-composer-scrollport');
+    scrollport = port;
+    port?.setAttribute('data-chatgpt-swift-composer-scrollport','');
   };
   const releaseLayout = () => {
-    removeScrollbar();
+    useScrollport(null);
     activeEditor?.removeAttribute('data-chatgpt-swift-composer-layout');
+    activeEditor?.removeAttribute('data-chatgpt-swift-work-limit');
     activeEditor?.style.removeProperty('--chatgpt-swift-textarea-height');
     for (const parent of activeChain) parent.removeAttribute('data-chatgpt-swift-composer-box');
     textareaValue = null;
@@ -2065,7 +2037,7 @@ let composerLayoutFixScript = #"""
     for (let p = editor.parentElement; p && !p.matches('main,[role="main"],article,body,html'); p = p.parentElement) {
       if (p.querySelector('main,article,[data-message-author-role]')) break;
       chain.push(p);
-      if (p.matches('form,fieldset') || p.querySelector(controlSelector)) break;
+      if (p.matches('form,fieldset,dialog,[role="dialog"]') || p.querySelector(controlSelector)) break;
     }
     return chain;
   };
@@ -2090,35 +2062,17 @@ let composerLayoutFixScript = #"""
       return ink.bottom > box.bottom + 1 || ink.top < box.top - 1;
     });
   };
-  const updateScrollbar = () => {
-    if (!activeScrollbar || !activeEditor || !activeShell) return;
-    const thumb = activeScrollbar.firstElementChild;
-    const scrollRange = activeEditor.scrollHeight - activeEditor.clientHeight;
-    activeScrollbar.hidden = scrollRange <= 0;
-    const trackHeight = activeScrollbar.clientHeight;
-    if (!thumb || trackHeight <= 0 || scrollRange <= 0) return;
-    const thumbHeight = Math.min(trackHeight, Math.max(36, Math.round(trackHeight * activeEditor.clientHeight / activeEditor.scrollHeight)));
-    const travel = Math.max(0, trackHeight - thumbHeight);
-    const top = Math.round(travel * activeEditor.scrollTop / scrollRange);
-    thumb.style.height = `${thumbHeight}px`;
-    thumb.style.transform = `translateY(${top}px)`;
-  };
-  const ensureScrollbar = (editor, shell) => {
-    if (!shell || getComputedStyle(shell).display === 'contents') return;
-    if (activeScrollbar && activeShell !== shell) removeScrollbar();
-    activeShell = shell;
-    if (!activeScrollbar) {
-      if (getComputedStyle(shell).position === 'static') shell.setAttribute('data-chatgpt-swift-scrollbar-host','');
-      const track = document.createElement('div');
-      track.id = 'chatgpt-swift-composer-scrollbar';
-      track.setAttribute('role', 'presentation');
-      track.setAttribute('aria-hidden','true');
-      track.appendChild(document.createElement('div'));
-      shell.appendChild(track);
-      activeScrollbar = track;
+  // Work already puts the rich text inside a bounded scrollable wrapper.
+  // Respect that viewport (and expanded dialogs); never scroll a shell that
+  // also owns the tools, project row, transcript, or page.
+  const editorViewport = chain => {
+    for (const n of chain) {
+      if (n !== activeEditor && (n.matches('form,fieldset,[role="dialog"]') || n.querySelector('button,[role="button"],[role="toolbar"]'))) break;
+      if (n.hasAttribute('data-chatgpt-swift-work-limit')) continue;
+      const style = getComputedStyle(n);
+      if (/^(auto|scroll|overlay)$/.test(style.overflowY) && n.clientHeight > 0 && n.scrollHeight > n.clientHeight + 1) return n;
     }
-    editor.addEventListener('scroll', updateScrollbar, { passive: true });
-    updateScrollbar();
+    return null;
   };
   const detach = () => {
     releaseLayout();
@@ -2130,24 +2084,35 @@ let composerLayoutFixScript = #"""
     scheduled = 0;
     const reveal = revealAfterInput; revealAfterInput = false;
     const editor = !blocked() && findEditor();
-    if (!editor || isWorkEditor(editor)) { if (activeEditor) detach(); return; }
+    if (!editor) { if (activeEditor) detach(); return; }
+    const work = isWorkEditor(editor);
     const chain = chainFor(editor);
-    if (editor !== activeEditor || chain.length !== activeChain.length || chain.some((n,i) => n !== activeChain[i])) {
-      detach(); activeEditor = editor; activeChain = chain;
-      ensureScrollbarStyle();
+    if (editor !== activeEditor || work !== activeWork || chain.length !== activeChain.length || chain.some((n,i) => n !== activeChain[i])) {
+      detach(); activeEditor = editor; activeChain = chain; activeWork = work;
+      ensureLayoutStyle();
       for (const n of chain) {
         if (getComputedStyle(n).display === 'contents') continue;
-        n.setAttribute('data-chatgpt-swift-composer-paint',''); resize.observe(n);
+        if (!work) n.setAttribute('data-chatgpt-swift-composer-paint','');
+        resize.observe(n);
       }
+    }
+    if (work) {
+      const nativePort = editorViewport(chain);
+      const cap = Math.min(maximumHeight,innerHeight * .46);
+      const limit = !nativePort && !editor.closest('[role="dialog"],dialog,[aria-modal="true"]') && editor.scrollHeight > cap + 1;
+      editor.toggleAttribute('data-chatgpt-swift-work-limit', limit);
+      useScrollport(nativePort || (limit ? editor : null));
+      return;
     }
     const repaired = editor.hasAttribute('data-chatgpt-swift-composer-layout');
     const text = textOf(editor);
     // A placeholder paragraph (often <p><br></p>) isn't a draft. Multiple
     // empty paragraphs, however, are real Shift+Enter input and need the space.
     if (!text.replace(/[\s\u200B\uFEFF]/g,'') && !text.includes('\n') && editor.querySelectorAll('br').length < 2) {
-      if (repaired) releaseLayout(); return;
+      if (repaired) releaseLayout(); else useScrollport(null);
+      return;
     }
-    if (!repaired && !needsLayout(editor, chain)) return;
+    if (!repaired && !needsLayout(editor, chain)) { useScrollport(editorViewport(chain)); return; }
     if (!repaired) {
       editor.setAttribute('data-chatgpt-swift-composer-layout','active');
       for (const n of chain.slice(1)) {
@@ -2163,9 +2128,8 @@ let composerLayoutFixScript = #"""
       textareaValue = text; textareaWidth = editor.clientWidth;
     }
     const scrollable = editor.scrollHeight > editor.clientHeight + 1;
+    useScrollport(scrollable ? editor : null);
     if (scrollable) {
-      const shell = chain.slice(1).reverse().find(n => getComputedStyle(n).display !== 'contents');
-      ensureScrollbar(editor, shell);
       // Reveal only the insertion point, never move focus/selection or scroll
       // the transcript to the bottom when editing earlier lines or resizing.
       const s = window.getSelection();
@@ -2174,7 +2138,7 @@ let composerLayoutFixScript = #"""
         if (caret.height && caret.bottom > box.bottom) editor.scrollTop += caret.bottom - box.bottom;
         else if (caret.height && caret.top < box.top) editor.scrollTop += caret.top - box.top;
       }
-    } else if (activeScrollbar) removeScrollbar();
+    }
   };
   const resize = new ResizeObserver(sync);
   const observer = new MutationObserver(records => {
@@ -2204,10 +2168,8 @@ let composerLayoutFixScript = #"""
 })();
 """#
 
-// WebKit can paint the official Work composer shell with a white surface and
-// no visible edge, making it disappear against the page even though the editor
-// and its controls are mounted. Add only a subtle boundary to that shell. Do
-// not change its dimensions, overflow, children, or control row.
+// Work's editor and footer can be mounted but not painted after navigation in
+// WebKit. Repair paint only: the site owns the rounded shell and scroll boxes.
 let workComposerSurfaceFixScript = #"""
 (() => {
   const host = location.hostname.toLowerCase();
@@ -2220,10 +2182,6 @@ let workComposerSurfaceFixScript = #"""
   const style = document.createElement('style');
   style.id = 'chatgpt-swift-work-composer-surface';
   style.textContent = `
-    [data-chatgpt-swift-work-surface="active"] {
-      border: 1px solid rgba(0,0,0,.12) !important;
-      box-shadow: 0 1px 2px rgba(0,0,0,.04), 0 4px 18px rgba(0,0,0,.025) !important;
-    }
     [data-chatgpt-swift-work-surface="active"] button,
     [data-chatgpt-swift-work-surface="active"] [role="button"],
     [data-chatgpt-swift-work-surface="active"] [role="combobox"] {
@@ -2276,14 +2234,19 @@ let workComposerSurfaceFixScript = #"""
     }
     saved.clear(); activeShell = null;
   };
+  const controls = 'button,[role="button"],[role="combobox"],[aria-haspopup]';
+  const isFooterControl = n => n.matches('[data-testid="send-button"],[data-testid="stop-button"]') ||
+    /模型|推理|听写|发送|语音|model|reason|dictate|send|voice/i.test(n.getAttribute('aria-label') || n.textContent?.trim() || '');
   const findShell = editor => {
-    const editorRect = editor.getBoundingClientRect();
-    const candidates = ancestors(editor).filter(element => {
-      const rect = element.getBoundingClientRect();
-      return rect.width >= editorRect.width - 2 && rect.width <= editorRect.width + 48 &&
-        rect.height >= editorRect.height + 30 && rect.height <= editorRect.height + 180 && visible(element);
-    });
-    return candidates[candidates.length - 1] || null;
+    // The ink of a long draft can be thousands of pixels taller than its shell.
+    // Find the shared editor/footer ancestor instead of comparing those heights.
+    for (const element of ancestors(editor)) {
+      if (element.matches('body,html,main,[role="main"],article,[role="dialog"],dialog') ||
+          element.querySelector('main,article,[data-message-author-role]')) break;
+      if (visible(element) && Array.from(element.querySelectorAll(controls)).some(n => !editor.contains(n))) return element;
+      if (element.matches('form,fieldset')) break;
+    }
+    return null;
   };
   const sync = () => {
     timer = 0;
@@ -2296,28 +2259,20 @@ let workComposerSurfaceFixScript = #"""
     shell.setAttribute('data-chatgpt-swift-work-surface', 'active');
     write(editor, 'position-visibility', 'always');
     const rect = shell.getBoundingClientRect();
-    const editorRect = editor.getBoundingClientRect();
     for (const ancestor of ancestors(editor)) {
-      const r = ancestor.getBoundingClientRect(), s = getComputedStyle(ancestor);
-      if (s.display !== 'contents') write(ancestor, 'position-visibility', 'always');
-      if (!shell.contains(ancestor)) continue;
-      if (r.width + 8 < editorRect.width || r.height < editorRect.height || !/(auto|scroll|clip)/.test(s.overflow)) continue;
-      write(ancestor, 'overflow', 'visible');
-      write(ancestor, 'overflow-x', 'visible');
-      write(ancestor, 'overflow-y', 'visible');
+      if (getComputedStyle(ancestor).display !== 'contents') write(ancestor, 'position-visibility', 'always');
     }
-    const allControls = Array.from(shell.querySelectorAll('button,[role="button"],[role="combobox"],[aria-haspopup]'));
+    const allControls = Array.from(shell.querySelectorAll(controls));
     const controlVisible = element => {
       if (!element?.isConnected) return false;
       const r=element.getBoundingClientRect(), s=getComputedStyle(element);
       return r.width>1 && r.height>1 && s.display!=='none' && s.visibility!=='hidden' && s.opacity!=='0';
     };
-    for (const control of allControls.filter(controlVisible).filter(node => /模型|推理|听写|发送|语音|model|reason|dictate|send|voice/i.test(node.getAttribute('aria-label') || node.textContent?.trim() || ''))) {
+    for (const control of allControls.filter(controlVisible).filter(isFooterControl)) {
       const r = control.getBoundingClientRect();
       if (r.left < rect.left - 8 || r.right > rect.right + 8 || r.top < rect.top || r.bottom > rect.bottom + 12) continue;
       for (let parent = control.parentElement, depth = 0; parent && depth < 5; parent = parent.parentElement, depth++) {
         if (parent === shell.parentElement) break;
-        write(parent, 'position', 'relative');
         write(parent, 'z-index', '12');
         write(parent, 'position-visibility', 'always');
         write(parent, 'opacity', '1');
@@ -2327,7 +2282,6 @@ let workComposerSurfaceFixScript = #"""
       write(control, 'opacity', '1');
       write(control, 'visibility', 'visible');
       write(control, 'filter', 'none');
-      write(control, 'position', 'relative');
       write(control, 'z-index', '12');
       write(control, 'position-visibility', 'always');
       for (const child of control.querySelectorAll('*')) {

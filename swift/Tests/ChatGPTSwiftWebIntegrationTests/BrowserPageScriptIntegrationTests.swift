@@ -230,16 +230,16 @@ final class BrowserPageScriptIntegrationTests: XCTestCase {
         XCTAssertEqual(try stringResult("String(!!document.querySelector('#chatgpt-swift-composer-scrollbar'))", in: harness.webView), "false")
     }
 
-    func testWorkComposerSurfaceFixOnlyAddsVisibleBoundary() throws {
+    func testWorkPaintFixLeavesSiteBorderFocusAndScrollportAlone() throws {
         let harness = try makeHarness(sink: ScriptMessageSink(expectations: [:]), html: Self.workModeComposerHTML, includeWorkComposerSurfaceFix: true)
         defer { harness.close() }
         wait(for: [harness.navigationExpectation], timeout: 3)
         let report = try dictionaryResult("(() => { const editor=document.querySelector('[role=\"textbox\"]'); const shell=editor.parentElement.parentElement; const s=getComputedStyle(shell); return {border:s.border,shadow:s.boxShadow,height:s.height,width:s.width}; })()", in: harness.webView)
-        XCTAssertTrue((report["border"] as? String)?.contains("0.12") == true)
-        XCTAssertTrue((report["shadow"] as? String)?.contains("0.04") == true)
+        XCTAssertEqual(try stringResult("getComputedStyle(document.querySelector('#shell')).borderTopWidth", in: harness.webView), "0px", "The app must not paint an outside frame")
+        XCTAssertEqual(report["shadow"] as? String, "none")
         XCTAssertEqual(report["height"] as? String, "130px")
         XCTAssertEqual(report["width"] as? String, "545px")
-        XCTAssertEqual(try stringResult("getComputedStyle(document.querySelector('#editor-row')).overflow", in: harness.webView), "visible")
+        XCTAssertEqual(try stringResult("getComputedStyle(document.querySelector('#editor-row')).overflowY", in: harness.webView), "auto")
         // `position-visibility` is a newer WebKit property. The release workflow
         // also runs on macOS 15, where CSS.supports correctly reports it as
         // unavailable; do not turn that platform capability difference into a
@@ -276,10 +276,10 @@ final class BrowserPageScriptIntegrationTests: XCTestCase {
           const editor=document.querySelector('[role="textbox"]');
           const parents=[document.querySelector('#row'),document.querySelector('#shell')].map(n=>[n.getBoundingClientRect().height,getComputedStyle(n).overflowY]);
           const r=editor.getBoundingClientRect();
-          const track=document.querySelector('#chatgpt-swift-composer-scrollbar'), thumb=track?.firstElementChild;
+          editor.scrollTop=editor.scrollHeight;
           return {text:editor.textContent.length,height:r.height,scrollHeight:editor.scrollHeight,scrollTop:editor.scrollTop,
             editorRight:r.right,shellRight:document.querySelector('#shell').getBoundingClientRect().right,
-            scrollbarRight:track?.getBoundingClientRect().right ?? -1,scrollbarWidth:track?.getBoundingClientRect().width ?? 0,thumbHeight:thumb?.getBoundingClientRect().height ?? 0,scrollbarTrackColor:track ? getComputedStyle(track).backgroundColor : '',
+            proxy:!!document.querySelector('#chatgpt-swift-composer-scrollbar'),
             overflowY:getComputedStyle(editor).overflowY,parents, pageStyle:document.body.style.cssText};
         })()
         """, in: harness.webView)
@@ -290,10 +290,8 @@ final class BrowserPageScriptIntegrationTests: XCTestCase {
         XCTAssertEqual(layout["pageStyle"] as? String, "", "The editor must not resize the page to the height of the draft")
         XCTAssertGreaterThan(layout["scrollHeight"] as? Double ?? 0, layout["height"] as? Double ?? 0)
         XCTAssertEqual(layout["editorRight"] as? Double ?? -1, layout["shellRight"] as? Double ?? -2, accuracy: 1)
-        XCTAssertEqual(layout["scrollbarRight"] as? Double ?? -1, layout["shellRight"] as? Double ?? -2, accuracy: 10)
-        XCTAssertGreaterThanOrEqual(layout["scrollbarWidth"] as? Double ?? 0, 10)
-        XCTAssertGreaterThanOrEqual(layout["thumbHeight"] as? Double ?? 0, 36)
-        XCTAssertTrue(["rgba(0, 0, 0, 0)", "transparent"].contains(layout["scrollbarTrackColor"] as? String ?? ""))
+        XCTAssertGreaterThan(try XCTUnwrap(layout["scrollTop"] as? Double), 0)
+        XCTAssertEqual(layout["proxy"] as? Bool, false, "Chat must use a real scrollbar inside the editor, not a visual copy on its shell")
         for parent in layout["parents"] as? [[Any]] ?? [] {
             XCTAssertGreaterThan(parent.first as? Double ?? 0, 26)
             XCTAssertEqual(parent.dropFirst().first as? String, "visible")
@@ -453,6 +451,75 @@ final class BrowserPageScriptIntegrationTests: XCTestCase {
         _ = try stringResult("window.dispatchEvent(new PageTransitionEvent('pagehide',{persisted:true})); window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true})); 'back'", in: harness.webView)
         settle(0.2)
         XCTAssertEqual(try stringResult("String(!!document.getElementById('chatgpt-swift-work-composer-surface') && window.__chatgptSwiftWorkComposerSurfaceFix.diagnostics().active)", in: harness.webView), "true", "A cached history traversal must not dispose the Work surface")
+    }
+
+    func testWorkLongDraftScrollsInsideRoundedComposerOnHomeAndInConversation() throws {
+        for conversation in [false, true] {
+            let html = """
+            <!doctype html><style>
+            *{box-sizing:border-box} body{margin:0} main{height:420px;overflow-y:auto} form{width:400px;margin:18px auto}
+            .pill{background:white;border:1px solid #bbb;border-radius:26px;padding:8px}
+            .draft{max-height:96px;overflow-y:auto} .editor{min-height:24px;line-height:24px;white-space:pre-wrap}
+            footer,aside{height:40px} button:focus{outline:2px solid blue}
+            </style><main>\(conversation ? "<article style='height:720px'>Earlier conversation</article>" : "")
+            <form><div class='pill'><div class='draft'><div class='editor' role='textbox' contenteditable='true' aria-label='使用 ChatGPT Work'></div></div>
+            <footer><button type='button' aria-label='选择模型'>模型</button><button type='button' data-testid='send-button'>发送</button></footer></div>
+            <aside><button type='button'>文件</button></aside></form></main>
+            """
+            let harness = try makeHarness(sink: ScriptMessageSink(expectations: [:]), html: html,
+                baseURL: URL(string: conversation ? "https://chatgpt.com/c/layout-fixture" : "https://chatgpt.com/"),
+                includeComposerLayoutFix: true, includeWorkComposerSurfaceFix: true)
+            defer { harness.close() }
+            wait(for: [harness.navigationExpectation], timeout: 3)
+            let view = harness.webView
+            _ = try stringResult("var ed=document.querySelector('.editor'), port=document.querySelector('.draft'), pg=document.querySelector('main'), bar=document.querySelector('footer'), shell=document.querySelector('form'); pg.scrollTop=pg.scrollHeight; ed.focus({preventScroll:true}); 'ready'", in: view)
+            settle(0.2)
+            let empty = try dictionaryResult("({outline:getComputedStyle(shell).borderTopWidth,shadow:getComputedStyle(shell).boxShadow,pill:getComputedStyle(document.querySelector('.pill')).borderRadius,port:getComputedStyle(port).overflowY})", in: view)
+            XCTAssertEqual(empty["outline"] as? String, "0px")
+            XCTAssertEqual(empty["shadow"] as? String, "none")
+            XCTAssertEqual(empty["pill"] as? String, "26px")
+            XCTAssertEqual(empty["port"] as? String, "auto")
+            _ = try stringResult("ed.textContent='合成草稿用于检验输入框内部滚动。'.repeat(180); ed.dispatchEvent(new Event('input',{bubbles:true})); 'long'", in: view)
+            settle(0.3)
+            let report = try dictionaryResult("""
+            (()=>{const pageY=pg.scrollTop,docY=scrollY,barY=bar.getBoundingClientRect().y; port.scrollTop=port.scrollHeight;
+              const r=document.createRange(), t=ed.firstChild; r.setStart(t,t.length-1); r.setEnd(t,t.length);
+              const last=r.getBoundingClientRect(), p=port.getBoundingClientRect();
+              return {port:getComputedStyle(port).overflowY,portTop:port.scrollTop,portHeight:port.clientHeight,
+                chainSupported:CSS.supports('overscroll-behavior-y','contain'),chain:getComputedStyle(port).getPropertyValue('overscroll-behavior-y'),
+                lastVisible:last.top>=p.top-1 && last.bottom<=p.bottom+1,barFixed:Math.abs(barY-bar.getBoundingClientRect().y)<1,
+                pageFixed:pg.scrollTop===pageY && scrollY===docY,pageRange:pg.scrollHeight-pg.clientHeight,
+                outsideFrame:getComputedStyle(shell).borderTopWidth, extraTrack:!!document.querySelector('#chatgpt-swift-composer-scrollbar')};})()
+            """, in: view)
+            XCTAssertEqual(report["port"] as? String, "auto")
+            XCTAssertGreaterThan(try XCTUnwrap(report["portTop"] as? Double), 100)
+            XCTAssertEqual(report["portHeight"] as? Int, 96)
+            XCTAssertEqual(report["lastVisible"] as? Bool, true)
+            XCTAssertEqual(report["barFixed"] as? Bool, true)
+            XCTAssertEqual(report["pageFixed"] as? Bool, true)
+            XCTAssertEqual(report["outsideFrame"] as? String, "0px")
+            XCTAssertEqual(report["extraTrack"] as? Bool, false)
+            if report["chainSupported"] as? Bool == true { XCTAssertEqual(report["chain"] as? String, "contain") }
+            let range = try XCTUnwrap(report["pageRange"] as? Int)
+            if conversation { XCTAssertGreaterThan(range, 0); XCTAssertLessThan(range, 720) }
+            else { XCTAssertEqual(range, 0, "A long Work draft alone must not generate scrollable page space") }
+        }
+    }
+
+    func testWorkWithoutBoundedNativeViewportDoesNotGrowPageWithDraft() throws {
+        let harness = try makeHarness(sink: ScriptMessageSink(expectations: [:]), html: """
+        <!doctype html><style>body{margin:0}main{height:400px;overflow:auto}form{width:320px}.editor{white-space:pre-wrap;line-height:24px}</style>
+        <main><form><div class='editor' role='textbox' contenteditable='true' aria-label='ChatGPT Work'></div><button type='button'>发送</button></form></main>
+        """, includeComposerLayoutFix: true, includeWorkComposerSurfaceFix: true)
+        defer { harness.close() }
+        wait(for: [harness.navigationExpectation], timeout: 3)
+        _ = try stringResult("var ed=document.querySelector('.editor'); ed.textContent='草稿内滚动。'.repeat(150); ed.dispatchEvent(new Event('input',{bubbles:true})); 'ok'", in: harness.webView)
+        settle(0.3)
+        let result = try dictionaryResult("(()=>{ed.scrollTop=ed.scrollHeight;const pg=document.querySelector('main');return {inside:ed.scrollTop>0,height:ed.clientHeight,overflow:getComputedStyle(ed).overflowY,outerRange:pg.scrollHeight-pg.clientHeight};})()", in: harness.webView)
+        XCTAssertEqual(result["inside"] as? Bool, true)
+        XCTAssertLessThanOrEqual(try XCTUnwrap(result["height"] as? Int), 220)
+        XCTAssertEqual(result["overflow"] as? String, "auto")
+        XCTAssertEqual(result["outerRange"] as? Int, 0)
     }
 
     func testChallengePageSkipsAuxiliaryObserversAndIsReportedAsChallenge() throws {
