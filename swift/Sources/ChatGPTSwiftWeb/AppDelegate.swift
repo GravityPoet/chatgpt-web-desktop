@@ -1,5 +1,6 @@
 import AppKit
 import ChatGPTSwiftWebCore
+import CryptoKit
 import Darwin
 import Foundation
 import OSLog
@@ -11,24 +12,28 @@ import WebKit
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemValidation {
     var mainController: BrowserWindowController?
     var quickController: BrowserWindowController?
+    var notesReadInProgress = false
     private var incognitoControllers: [BrowserWindowController] = []
     private var keyMonitor: Any?
+    private var diagnosticsRefreshObserver: NSObjectProtocol?
     private var profilesMenu: NSMenu?
     private var privacyMenu: NSMenu?
     private var webRTCProtectionItem: NSMenuItem?
     private var enhancedPrivacyItem: NSMenuItem?
     private var settingsWindowController: AppSettingsWindowController?
     private var diagnosticsWindowController: DiagnosticsWindowController?
-    private var updateCheckStatus = "未检查；未配置 Sparkle 时会回退到 GitHub Releases 检查。"
+    private var updateCheckStatus = "尚未检查；点击“检查更新”查看 GitHub Releases 最新版本。"
+    private var latestReleaseURL: URL?
     private var didFinishLaunchingAt: Date?
     private var previousRunSummary = "未记录"
     private var notificationPermissionStatus = "未检查"
+    private var notificationPermissionDenied = false
     private let performanceMonitor = ProcessPerformanceMonitor()
     private let completionNotificationService = CompletionNotificationService(
         scheduler: SystemCompletionNotificationScheduler()
     )
     private var sparkleUpdaterController: SPUStandardUpdaterController?
-    private var sparkleStatus = "未启用：Info.plist 未提供 SUFeedURL / SUPublicEDKey"
+    private var sparkleStatus = "手动检查模式（本机统一自签名，通过 GitHub Releases 检查更新）"
     private(set) var profileMutationInProgress = false
     private var profileSwitchInProgress = false
     private var cookieConsentMutationGeneration = 0
@@ -66,21 +71,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         if !smokeTestRun && !pendingMutation {
             do {
                 try ProfileStore.selectStartupProfile(requestDeviceSpace: CommandLine.arguments.contains("--use-device-protected-space"))
-            } catch { reportSpaceOpenFailure(); return }
+            } catch { reportSpaceOpenFailure(error); return }
             ProfileStore.ensurePrivacyBaseline()
+            _ = ProfileStore.cleanupOrphanedMetadata()
+            for profile in ProfileStore.loadProfiles() {
+                PromptDraftStore.migrateLegacyDefaultsIfNeeded(for: profile.id)
+            }
         }
 
         let profile = smokeTestRun || pendingMutation ? nil : ProfileStore.currentProfile()
-        guard let controller = try? BrowserWindowController(
-            opening: smokeTestRun
-                ? chatGPTURL
-                : (pendingMutation ? nil : ProfileStore.homepageURL(for: profile?.id ?? defaultProfileID)),
-            title: profile.map(mainWindowTitle(for:)) ?? (pendingMutation ? "正在恢复空间数据…" : "ChatGPT Swift Smoke Test"),
-            isPopup: false,
-            persistent: !smokeTestRun && !pendingMutation,
-            profileID: profile?.id
-        ) else { reportSpaceOpenFailure(); return }
+        let controller: BrowserWindowController
+        do {
+            controller = try BrowserWindowController(
+                opening: smokeTestRun
+                    ? chatGPTURL
+                    : (pendingMutation ? nil : ProfileStore.homepageURL(for: profile?.id ?? defaultProfileID)),
+                title: profile.map(mainWindowTitle(for:)) ?? (pendingMutation ? "正在恢复空间数据…" : "ChatGPT Swift Smoke Test"),
+                isPopup: false,
+                persistent: !smokeTestRun && !pendingMutation,
+                profileID: profile?.id
+            )
+        } catch {
+            reportSpaceOpenFailure(error)
+            return
+        }
         mainController = controller
+        diagnosticsRefreshObserver = NotificationCenter.default.addObserver(
+            forName: .chatGPTSwiftDiagnosticsDidRefresh,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self, self.diagnosticsWindowController?.window?.isVisible == true else { return }
+            self.diagnosticsWindowController?.update(state: self.makeDiagnosticsState())
+        }
         if !pendingMutation {
             controller.show()
             if profile?.deviceWebCrypto != nil {
@@ -284,11 +307,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     func applicationWillTerminate(_ notification: Notification) {
         QuickWindowHotKey.shared.stop()
         NetworkStatusMonitor.shared.stop()
-        markRunEndedCleanly()
+        if !SmokeTestEnvironment.isEnabled {
+            markRunEndedCleanly()
+        }
         performanceMonitor.stop()
         mainController?.persistMainWindowFrame()
         if let keyMonitor {
             NSEvent.removeMonitor(keyMonitor)
+        }
+        if let diagnosticsRefreshObserver {
+            NotificationCenter.default.removeObserver(diagnosticsRefreshObserver)
+            self.diagnosticsRefreshObserver = nil
         }
     }
 
@@ -331,6 +360,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                     return
                 }
                 self.notificationPermissionStatus = Self.notificationStatusText(settings.authorizationStatus)
+                self.notificationPermissionDenied = settings.authorizationStatus == .denied
                 if settings.authorizationStatus == .denied, BackgroundCompletionNotifications.isEnabled() {
                     BackgroundCompletionNotifications.setEnabled(false)
                 }
@@ -359,7 +389,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     private func configureSparkleUpdaterIfAvailable() {
         guard Self.hasSparkleConfiguration() else {
             sparkleUpdaterController = nil
-            sparkleStatus = "未启用：Info.plist 未提供 SUFeedURL / SUPublicEDKey"
+            sparkleStatus = "手动检查模式（本机统一自签名，通过 GitHub Releases 检查更新）"
             return
         }
 
@@ -395,6 +425,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                         return
                     }
                     self.notificationPermissionStatus = Self.notificationStatusText(status)
+                    self.notificationPermissionDenied = status == .denied
                     if status == .denied {
                         BackgroundCompletionNotifications.setEnabled(false)
                     }
@@ -437,22 +468,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         let updateItem = appMenu.addItem(withTitle: "检查更新…", action: #selector(checkForUpdatesAction(_:)), keyEquivalent: "")
         updateItem.target = self
         appMenu.addItem(NSMenuItem.separator())
+        appMenu.addItem(withTitle: "隐藏 ChatGPT Swift", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        let hideOthersItem = appMenu.addItem(withTitle: "隐藏其他", action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")
+        hideOthersItem.keyEquivalentModifierMask = [.command, .option]
+        appMenu.addItem(withTitle: "全部显示", action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: "")
+        appMenu.addItem(NSMenuItem.separator())
         appMenu.addItem(withTitle: "退出 ChatGPT Swift", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appItem.submenu = appMenu
         mainMenu.addItem(appItem)
 
         let fileItem = NSMenuItem()
         let fileMenu = NSMenu(title: "文件")
-        let importCookiesItem = fileMenu.addItem(withTitle: "导入 Cookies...", action: #selector(importCookiesMenu(_:)), keyEquivalent: "")
+        let importCookiesItem = fileMenu.addItem(withTitle: "导入 Cookies…", action: #selector(importCookiesMenu(_:)), keyEquivalent: "")
         importCookiesItem.target = self
-        let pasteCookiesItem = fileMenu.addItem(withTitle: "粘贴 Cookies...", action: #selector(pasteCookiesMenu(_:)), keyEquivalent: "")
+        let pasteCookiesItem = fileMenu.addItem(withTitle: "粘贴 Cookies…", action: #selector(pasteCookiesMenu(_:)), keyEquivalent: "")
         pasteCookiesItem.target = self
-        let exportCookiesItem = fileMenu.addItem(withTitle: "导出 Cookies...", action: #selector(exportCookiesMenu(_:)), keyEquivalent: "")
+        let exportCookiesItem = fileMenu.addItem(withTitle: "导出 Cookies…", action: #selector(exportCookiesMenu(_:)), keyEquivalent: "")
         exportCookiesItem.target = self
-        let clearWebsiteDataItem = fileMenu.addItem(withTitle: "焚烧当前空间...", action: #selector(burnCurrentProfileData(_:)), keyEquivalent: "")
+        let clearWebsiteDataItem = fileMenu.addItem(withTitle: "清除当前空间浏览数据…", action: #selector(burnCurrentProfileData(_:)), keyEquivalent: "")
         clearWebsiteDataItem.target = self
         fileMenu.addItem(NSMenuItem.separator())
-        let goToURLItem = fileMenu.addItem(withTitle: "前往网址...", action: #selector(goToURLAction(_:)), keyEquivalent: "l")
+        let goToURLItem = fileMenu.addItem(withTitle: "前往网址…", action: #selector(goToURLAction(_:)), keyEquivalent: "l")
         goToURLItem.target = self
         fileMenu.addItem(NSMenuItem.separator())
         let profilesItem = fileMenu.addItem(withTitle: "账号空间", action: nil, keyEquivalent: "")
@@ -479,12 +515,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         editMenu.addItem(withTitle: "粘贴", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
         editMenu.addItem(withTitle: "全选", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         editMenu.addItem(NSMenuItem.separator())
+        let findSubmenuItem = editMenu.addItem(withTitle: "查找", action: nil, keyEquivalent: "")
+        let findMenu = NSMenu(title: "查找")
+        let findItem = findMenu.addItem(withTitle: "查找…", action: #selector(showFindBarAction(_:)), keyEquivalent: "f")
+        findItem.target = self
+        let findNextItem = findMenu.addItem(withTitle: "查找下一个", action: #selector(findNextAction(_:)), keyEquivalent: "g")
+        findNextItem.target = self
+        let findPreviousItem = findMenu.addItem(withTitle: "查找上一个", action: #selector(findPreviousAction(_:)), keyEquivalent: "g")
+        findPreviousItem.keyEquivalentModifierMask = [.command, .shift]
+        findPreviousItem.target = self
+        findSubmenuItem.submenu = findMenu
+        editMenu.addItem(NSMenuItem.separator())
         let restoreDraftItem = editMenu.addItem(withTitle: "恢复本页保存的草稿", action: #selector(restoreSavedDraftAction(_:)), keyEquivalent: "")
         restoreDraftItem.target = self
         let clearDraftItem = editMenu.addItem(withTitle: "清除当前空间本机草稿", action: #selector(clearSavedDraftAction(_:)), keyEquivalent: "")
         clearDraftItem.target = self
         editMenu.addItem(.separator())
-        let notesContextItem = editMenu.addItem(withTitle: "插入选中备忘录正文", action: #selector(insertNotesContextAction(_:)), keyEquivalent: "")
+        let notesContextItem = editMenu.addItem(withTitle: "插入选中备忘录正文", action: #selector(insertNotesContextAction(_:)), keyEquivalent: "n")
+        notesContextItem.keyEquivalentModifierMask = [.command, .option]
         notesContextItem.target = self
         editItem.submenu = editMenu
         mainMenu.addItem(editItem)
@@ -517,12 +565,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
 
         let viewItem = NSMenuItem()
         let viewMenu = NSMenu(title: "视图")
+        let toggleToolbarItem = viewMenu.addItem(withTitle: "显示/隐藏工具栏", action: #selector(NSWindow.toggleToolbarShown(_:)), keyEquivalent: "t")
+        toggleToolbarItem.keyEquivalentModifierMask = [.command, .option]
+        viewMenu.addItem(withTitle: "自定义工具栏…", action: #selector(NSWindow.runToolbarCustomizationPalette(_:)), keyEquivalent: "")
+        viewMenu.addItem(NSMenuItem.separator())
         let zoomInItem = viewMenu.addItem(withTitle: "放大", action: #selector(zoomInAction(_:)), keyEquivalent: "=")
         zoomInItem.target = self
         let zoomOutItem = viewMenu.addItem(withTitle: "缩小", action: #selector(zoomOutAction(_:)), keyEquivalent: "-")
         zoomOutItem.target = self
         let resetZoomItem = viewMenu.addItem(withTitle: "实际大小", action: #selector(resetZoomAction(_:)), keyEquivalent: "0")
         resetZoomItem.target = self
+        viewMenu.addItem(NSMenuItem.separator())
+        let fullScreenItem = viewMenu.addItem(withTitle: "进入全屏", action: #selector(NSWindow.toggleFullScreen(_:)), keyEquivalent: "f")
+        fullScreenItem.keyEquivalentModifierMask = [.command, .control]
         viewItem.submenu = viewMenu
         mainMenu.addItem(viewItem)
 
@@ -570,17 +625,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                 return event
             }
 
+            if event.keyCode == 53,
+               event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty,
+               controller.window.attachedSheet == nil {
+                if !controller.findBarView.isHidden {
+                    controller.hideFindBar(nil)
+                    return nil
+                }
+                if controller.isQuickWindow {
+                    controller.window.orderOut(nil)
+                    return nil
+                }
+            }
+
             if Self.isCommandShiftShortcut(event),
                event.charactersIgnoringModifiers?.lowercased() == "h" {
                 controller.goHome(nil)
                 return nil
             }
 
-            guard Self.isCommandOnlyShortcut(event) else {
+            let key = event.charactersIgnoringModifiers ?? ""
+            guard Self.isCommandOnlyShortcut(event, allowShift: key == "+" || key == "=") else {
                 return event
             }
 
-            switch event.charactersIgnoringModifiers {
+            switch key {
             case ",":
                 self.openAppSettingsAction(nil)
                 return nil
@@ -605,11 +674,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         }
     }
 
-    private static func isCommandOnlyShortcut(_ event: NSEvent) -> Bool {
+    private static func isCommandOnlyShortcut(_ event: NSEvent, allowShift: Bool = false) -> Bool {
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         return flags.contains(.command)
             && !flags.contains(.control)
             && !flags.contains(.option)
+            && (allowShift || !flags.contains(.shift))
     }
 
     private static func isCommandShiftShortcut(_ event: NSEvent) -> Bool {
@@ -661,14 +731,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                     openReleasePage: { [weak self] in
                         self?.openReleasePage()
                     },
-                    setAutoOpenFinderAfterDownload: { enabled in UserDefaults.standard.set(enabled, forKey: "ChatGPTSwiftWeb.DownloadCenter.AutoOpenFinder") },
+                    setAutoOpenFinderAfterDownload: { [weak self] enabled in
+                        Task { @MainActor in
+                            DownloadCenter.shared.autoOpenFinder = enabled
+                            self?.refreshNativeUtilityWindows()
+                        }
+                    },
                     clearCurrentDraft: { [weak self] in
                         BrowserWindowController.clearProfileDrafts(profileID: ProfileStore.currentProfileID())
                         self?.refreshNativeUtilityWindows()
                     },
                     setQuickWindowEnabled: { [weak self] enabled in Task { @MainActor in self?.setQuickWindowEnabled(enabled) } },
                     setQuickWindowShortcut: { [weak self] shortcut in Task { @MainActor in self?.setQuickWindowShortcut(shortcut) } },
-                    showDownloads: { [weak self] in Task { @MainActor in self?.mainController?.showDownloads(nil) } }
+                    showDownloads: { [weak self] in Task { @MainActor in self?.mainController?.showDownloads(nil) } },
+                    setConversationNavigatorEnabled: { [weak self] enabled in
+                        self?.setConversationNavigatorFromSettings(enabled)
+                    },
+                    openNotificationSettings: { [weak self] in
+                        self?.openNotificationSettings()
+                    },
+                    setCustomHomepage: { [weak self] in
+                        self?.setProfileHomepageAction(nil)
+                    },
+                    resetHomepage: { [weak self] in
+                        self?.resetProfileHomepageAction(nil)
+                    }
 
                 )
             )
@@ -692,7 +779,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     }
 
     @objc private func showPasskeyHelp(_ sender: Any?) {
-        presentInfo("登录选项由 OpenAI 和系统 WebKit 提供。此 App 未与 OpenAI 的通行密钥域名关联。如果通行密钥不可用，请在登录页选择“尝试其他方式”。若账号必须使用通行密钥，请在 Brave、Safari 或官方 App 中使用 ChatGPT；浏览器登录不会同步到此 App 的账号空间。")
+        let alert = NSAlert()
+        alert.messageText = "通行密钥与登录说明"
+        alert.informativeText = "登录选项由 OpenAI 和系统 WebKit 提供。由于此 App 未与 OpenAI 的通行密钥关联域名绑定，如果通行密钥不可用，请在登录页选择“尝试其他方式”（如邮箱验证码或 OAuth）。\n\n若账号必须使用通行密钥，请在 Safari、Brave 或官方客户端中使用 ChatGPT；外部浏览器的登录状态不会自动同步到此 App 的独立账号空间。"
+        alert.alertStyle = .informational
+        alert.addButton(withTitle: "知道了")
+        alert.runModal()
     }
 
     @objc private func showDiagnosticsWindow(_ sender: Any?) {
@@ -746,6 +838,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         refreshNativeUtilityWindows()
     }
 
+    private func setConversationNavigatorFromSettings(_ enabled: Bool) {
+        ConversationNavigatorSettings.setEnabled(enabled)
+        BrowserWindowController.refreshConversationNavigatorPreferences()
+        refreshNativeUtilityWindows()
+    }
+
+    private func openNotificationSettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
     private func setBackgroundCompletionNotificationsFromSettings(_ enabled: Bool) {
         if !enabled {
             BackgroundCompletionNotifications.setEnabled(false)
@@ -758,12 +862,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                 if let error {
                     BackgroundCompletionNotifications.setEnabled(false)
                     self?.notificationPermissionStatus = "请求失败：\(error.localizedDescription)"
+                    self?.notificationPermissionDenied = true
                     self?.presentError("通知权限请求失败：\(error.localizedDescription)")
                 } else {
                     BackgroundCompletionNotifications.setEnabled(granted)
-                    self?.notificationPermissionStatus = granted ? "已授权" : "未授权"
+                    self?.notificationPermissionStatus = granted ? "已授权" : "已拒绝"
+                    self?.notificationPermissionDenied = !granted
                     if !granted {
-                        self?.presentError("系统没有授予通知权限。可以到系统设置的通知里为 ChatGPT Swift 打开。")
+                        self?.presentError("系统没有授予通知权限。可以在“设置 → 通用”中点击“打开系统通知设置”为 ChatGPT Swift 打开通知。")
                     }
                 }
                 self?.refreshNativeUtilityWindows()
@@ -963,13 +1069,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         }
     }
 
-    private func openReleasePage() {
-        NSWorkspace.shared.open(releasePageURL)
+    private func openReleasePage(_ url: URL? = nil) {
+        NSWorkspace.shared.open(url ?? latestReleaseURL ?? releasePageURL)
     }
 
     private func checkForUpdatesFromUserAction(_ sender: Any?) {
         if let sparkleUpdaterController {
-            updateCheckStatus = "已交给 Sparkle 检查更新；\(sparkleStatus)。当前版本：\(Self.appVersionText())。"
+            updateCheckStatus = "已交给 Sparkle 检查更新；当前版本：\(Self.appVersionText())。"
             refreshNativeUtilityWindows()
             sparkleUpdaterController.checkForUpdates(sender)
             return
@@ -982,7 +1088,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         updateCheckStatus = "正在检查 GitHub Releases…"
         refreshNativeUtilityWindows()
 
-        var request = URLRequest(url: latestReleaseAPIURL)
+        var request = URLRequest(url: releasesAPIURL)
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         request.setValue("ChatGPTSwiftWeb", forHTTPHeaderField: "User-Agent")
 
@@ -1002,7 +1108,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                     self.updateCheckStatus = "检查失败：\(error.localizedDescription)"
                     self.refreshNativeUtilityWindows()
                     if showAlert {
-                        self.presentUpdateCheckResult(self.updateCheckStatus, canOpenReleasePage: true)
+                        self.presentUpdateCheckResult(self.updateCheckStatus, releaseURL: nil)
                     }
                     return
                 }
@@ -1014,45 +1120,76 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                       httpResponse?.url?.scheme?.lowercased() == "https",
                       responseHost == "api.github.com",
                       let data,
-                      data.count <= 512 * 1024 else {
-                    self.updateCheckStatus = "没有可读取的 GitHub Release feed（HTTP \(statusCode)）。"
+                      data.count <= 1024 * 1024 else {
+                    self.updateCheckStatus = "无法读取 GitHub Releases（HTTP \(statusCode)），请稍后重试或直接打开发行页。"
                     self.refreshNativeUtilityWindows()
                     if showAlert {
-                        self.presentUpdateCheckResult(self.updateCheckStatus, canOpenReleasePage: true)
+                        self.presentUpdateCheckResult(self.updateCheckStatus, releaseURL: releasePageURL)
                     }
                     return
                 }
 
                 do {
-                    let release = try JSONDecoder().decode(GitHubRelease.self, from: data)
-                    let title = release.name?.isEmpty == false ? release.name! : release.tagName
-                    let date = release.publishedAt?.isEmpty == false ? "，发布时间 \(release.publishedAt!)" : ""
-                    self.updateCheckStatus = "最新发布：\(title)\(date)。当前版本：\(Self.appVersionText())。\(self.sparkleStatus)，GitHub Releases 仅用于手动查看。"
-                    self.refreshNativeUtilityWindows()
-                    if showAlert {
-                        self.presentUpdateCheckResult(self.updateCheckStatus, canOpenReleasePage: release.htmlURL != nil)
+                    let currentShortVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.0.0"
+                    let outcome = try ReleaseUpdateChecker.evaluate(currentVersionString: currentShortVersion, data: data)
+                    switch outcome {
+                    case let .upToDate(_, latest):
+                        self.latestReleaseURL = latest.htmlURL
+                        let date = Self.formattedReleaseDate(latest.publishedAt)
+                        self.updateCheckStatus = "当前已是最新版本（\(Self.appVersionText())；最新正式版 \(latest.tagName)\(date)）。"
+                        self.refreshNativeUtilityWindows()
+                        if showAlert {
+                            self.presentUpdateCheckResult(self.updateCheckStatus, releaseURL: latest.htmlURL, isUpToDate: true)
+                        }
+                    case let .updateAvailable(_, latest):
+                        self.latestReleaseURL = latest.htmlURL
+                        let date = Self.formattedReleaseDate(latest.publishedAt)
+                        self.updateCheckStatus = "发现新版本 \(latest.tagName)\(date)（当前版本：\(Self.appVersionText())）。可前往 GitHub Releases 下载更新。"
+                        self.refreshNativeUtilityWindows()
+                        if showAlert {
+                            self.presentUpdateCheckResult(self.updateCheckStatus, releaseURL: latest.htmlURL, isUpToDate: false)
+                        }
+                    case .noMatchingRelease:
+                        self.latestReleaseURL = nil
+                        self.updateCheckStatus = "暂未找到对应的 ChatGPT Swift 正式版本记录（当前版本：\(Self.appVersionText())）。"
+                        self.refreshNativeUtilityWindows()
+                        if showAlert {
+                            self.presentUpdateCheckResult(self.updateCheckStatus, releaseURL: releasePageURL, isUpToDate: true)
+                        }
                     }
                 } catch {
-                    self.updateCheckStatus = "Release feed 解析失败：\(error.localizedDescription)"
+                    self.updateCheckStatus = "更新信息解析失败：\(error.localizedDescription)"
                     self.refreshNativeUtilityWindows()
                     if showAlert {
-                        self.presentUpdateCheckResult(self.updateCheckStatus, canOpenReleasePage: true)
+                        self.presentUpdateCheckResult(self.updateCheckStatus, releaseURL: releasePageURL)
                     }
                 }
             }
         }.resume()
     }
 
-    private func presentUpdateCheckResult(_ message: String, canOpenReleasePage: Bool) {
+    private static func formattedReleaseDate(_ raw: String?) -> String {
+        guard let raw, !raw.isEmpty else { return "" }
+        let iso = ISO8601DateFormatter()
+        if let date = iso.date(from: raw) {
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "zh_CN")
+            formatter.dateFormat = "yyyy-MM-dd"
+            return "，发布于 \(formatter.string(from: date))"
+        }
+        return ""
+    }
+
+    private func presentUpdateCheckResult(_ message: String, releaseURL: URL?, isUpToDate: Bool = false) {
         let alert = NSAlert()
-        alert.messageText = "检查更新"
+        alert.messageText = isUpToDate ? "已是最新版本" : "检查更新"
         alert.informativeText = message
         alert.alertStyle = .informational
-        if canOpenReleasePage {
-            alert.addButton(withTitle: "打开发行页")
+        if let targetURL = releaseURL {
+            alert.addButton(withTitle: isUpToDate ? "查看发行页" : "前往下载更新")
             alert.addButton(withTitle: "关闭")
             if alert.runModal() == .alertFirstButtonReturn {
-                openReleasePage()
+                openReleasePage(targetURL)
             }
         } else {
             alert.addButton(withTitle: "知道了")
@@ -1066,7 +1203,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         let startupName = ProfileStore.loadProfiles().first(where: { $0.id == startupID })?.name ?? "默认"
         let fingerprintName = ProfileStore.fingerprint(for: profile.id)?.displayName ?? "默认 Safari（不混淆）"
         let isolation: String
-        if #available(macOS 14.0, *) {
+        if #available(macOS 15.0, *), profile.deviceWebCrypto != nil {
+            isolation = "本机安全隔区保护 · 独立 WKWebsiteDataStore"
+        } else if #available(macOS 14.0, *) {
             isolation = profile.id == defaultProfileID ? "内置 WebView 数据仓库" : "独立 WKWebsiteDataStore"
         } else {
             isolation = "当前系统不支持多账号持久数据仓库隔离"
@@ -1088,14 +1227,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             rejectNonEssentialCookiesEnabled: CookieConsentSettings.isEnabled(),
             keepThirdPartyLinksInApp: PrivacySettings.keepThirdPartyLinksInApp(),
             windowTitleDisplayMode: WindowTitleSettings.mode(),
-            notesAutomationStatus: "按需请求；首次插入选中备忘录正文时由 macOS 弹出授权。",
+            notesAutomationStatus: "按需请求；首次使用 ⌘⌥N 插入备忘录正文时由 macOS 弹出授权。",
             updateStatus: updateCheckStatus,
-            distributionStatus: "\(sparkleStatus)。当前交付采用本地统一自签名；打包与安装脚本会验收 codesign、arm64 架构和最低系统版本。Developer ID 与公证仅是可选外部分发路径。",
-            autoOpenFinderAfterDownload: UserDefaults.standard.bool(forKey: "ChatGPTSwiftWeb.DownloadCenter.AutoOpenFinder"),
+            distributionStatus: "\(sparkleStatus)。打包与安装脚本会严格验收统一自签名、arm64 原生架构和最低系统版本。",
+            autoOpenFinderAfterDownload: MainActor.assumeIsolated { DownloadCenter.shared.autoOpenFinder },
             networkStatus: MainActor.assumeIsolated { "\(NetworkStatusMonitor.shared.availability.title) · \(NetworkStatusMonitor.shared.interfaceDescription)" },
             quickWindowEnabled: QuickWindowPreferences.isEnabled,
-            quickWindowShortcut: QuickWindowPreferences.shortcut.label
-
+            quickWindowShortcut: QuickWindowPreferences.shortcut.label,
+            conversationNavigatorEnabled: ConversationNavigatorSettings.isEnabled(),
+            hasCurrentDrafts: PromptDraftStore.hasDrafts(for: profile.id),
+            notificationSettingsActionNeeded: notificationPermissionDenied,
+            hasCustomHomepage: ProfileStore.homepageString(for: profile.id) != nil
         )
     }
 
@@ -1457,7 +1599,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                 self.profileMutationInProgress = false
                 self.applyCurrentCookiePreferenceAfterMutation()
                 self.rebuildMainController()
-                self.presentInfo("已焚烧当前空间浏览现场，并恢复为默认 Safari 指纹。空间名称、首页和增强隐私设置已保留。")
+                self.presentInfo("已清除当前空间浏览数据，并恢复为默认 Safari 指纹。空间名称、首页和增强隐私设置已保留。")
             }
         }
     }
@@ -1525,20 +1667,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
 
     @objc private func goToURLAction(_ sender: Any?) {
         guard !profileMutationInProgress, !ProfileStore.metadataRecoveryRequired else { return }
-        guard let controller = mainController else {
+        guard let controller = BrowserWindowController.keyWindowController() ?? mainController else {
             return
         }
         let initial = controller.currentURL()?.absoluteString ?? ""
         promptForURL(
             title: "前往网址",
-            message: "输入 https:// 开头的网址。该网址将在当前账号空间内加载，cookie 和登录态与其他空间相互隔离。",
-            initial: initial
-        ) { [weak self] url in
-            guard let self, let url else {
+            message: "输入 https:// 开头的网址。该网址将在当前窗口加载，cookie 和登录态与其他空间相互隔离。",
+            initial: initial,
+            confirmTitle: "前往"
+        ) { [weak controller] url in
+            guard let controller, let url else {
                 return
             }
-            self.mainController?.navigate(to: url)
+            controller.navigate(to: url)
         }
+    }
+
+    @objc private func showFindBarAction(_ sender: Any?) {
+        (BrowserWindowController.keyWindowController() ?? mainController)?.showFindBar(sender)
+    }
+
+    @objc private func findNextAction(_ sender: Any?) {
+        (BrowserWindowController.keyWindowController() ?? mainController)?.findNext(sender)
+    }
+
+    @objc private func findPreviousAction(_ sender: Any?) {
+        (BrowserWindowController.keyWindowController() ?? mainController)?.findPrevious(sender)
     }
 
     @objc private func goBackAction(_ sender: Any?) {
@@ -1601,7 +1756,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         promptForURL(
             title: "设置空间 \"\(profile.name)\" 的首页",
             message: "下次启动或切换到本空间时将自动加载该网址。仅支持 https://。留空可以保持当前设置。",
-            initial: initial
+            initial: initial,
+            confirmTitle: "设为首页"
         ) { [weak self] url in
             guard let self, let url else {
                 return
@@ -1618,23 +1774,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         rebuildMainController(initialURL: ProfileStore.homepageURL(for: profile.id))
     }
 
+    @objc func newIncognitoWindowAction(_ sender: Any?) {
+        openIncognitoWindow(sender)
+    }
+
     @objc private func openIncognitoWindow(_ sender: Any?) {
-        guard let controller = try? BrowserWindowController(
-            opening: chatGPTURL,
-            title: ProfileWindowTitle.format(
-                profileName: "无痕",
-                isDefault: false,
-                mode: WindowTitleSettings.mode()
-            ),
-            isPopup: true,
-            persistent: false,
-            profileID: nil,
-            closeHandler: { [weak self] in
-                self?.incognitoControllers.removeAll { $0.window.isVisible == false }
-            }
-        ) else { reportSpaceOpenFailure(); return }
-        incognitoControllers.append(controller)
-        controller.show()
+        weak var weakController: BrowserWindowController?
+        do {
+            let controller = try BrowserWindowController(
+                opening: chatGPTURL,
+                title: ProfileWindowTitle.format(
+                    profileName: "无痕",
+                    isDefault: false,
+                    mode: WindowTitleSettings.mode()
+                ),
+                isPopup: true,
+                persistent: false,
+                profileID: nil,
+                closeHandler: { [weak self] in
+                    guard let closed = weakController else { return }
+                    self?.incognitoControllers.removeAll { $0 === closed }
+                }
+            )
+            weakController = controller
+            incognitoControllers.append(controller)
+            controller.show()
+        } catch {
+            reportSpaceOpenFailure(error)
+        }
     }
 
     @objc func switchToProfile(_ sender: NSMenuItem) {
@@ -1762,9 +1929,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     @objc private func exportCurrentProfileAction(_ sender: Any?) {
         let profile = ProfileStore.currentProfile()
         let panel = NSSavePanel()
-        panel.title = "Export Profile"
+        panel.title = "导出空间配置"
         panel.message = "导出当前空间配置：名称、首页、指纹预设和增强隐私设置。不会导出 cookies 或网站数据。"
-        panel.prompt = "Export"
+        panel.prompt = "导出"
         panel.allowedContentTypes = [.json]
         panel.nameFieldStringValue = "\(profile.name)-profile.json"
 
@@ -1782,9 +1949,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             return
         }
         let panel = NSOpenPanel()
-        panel.title = "Import Profile"
+        panel.title = "导入空间配置"
         panel.message = "导入配置会创建独立的本机保护空间，不导入密钥或登录态，也不会覆盖原空间。"
-        panel.prompt = "Import"
+        panel.prompt = "导入"
         panel.allowedContentTypes = [.json]
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
@@ -1881,6 +2048,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         alert.runModal()
     }
 
+    @MainActor @objc func createProfileAction(_ sender: Any?) {
+        addProfileAction(sender)
+    }
+
     @MainActor @objc private func addProfileAction(_ sender: Any?) {
         guard ensureProfileMetadataWritable() else { return }
         guard ensureIsolationAvailable() else {
@@ -1900,23 +2071,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
 
     @MainActor private func addProfile(named name: String) {
         guard ensureProfileMetadataWritable() else { return }
-        guard let profile = try? ProfileStore.createProtectedProfile(named: name) else { reportSpaceOpenFailure(); return }
+        let profile: WebProfile
+        do {
+            profile = try ProfileStore.createProtectedProfile(named: name)
+        } catch {
+            reportSpaceOpenFailure(error)
+            return
+        }
         guard ProfileStore.setCurrentProfileID(profile.id) else { reportSpaceOpenFailure(); return }
         rebuildMainController()
     }
 
-    private func reportSpaceOpenFailure() {
-        let message = DeviceWebCryptoError.unavailable.localizedDescription
-        if let controller = BrowserWindowController.keyWindowController() ?? mainController {
-            controller.showToast(message, duration: 12)
+    private func reportSpaceOpenFailure(_ error: Error? = nil) {
+        let message: String
+        if let cryptoError = error as? DeviceWebCryptoError {
+            message = cryptoError.localizedDescription
         } else {
-            // No page was opened; the File menu remains available to switch to a legacy space.
+            message = DeviceWebCryptoError.unavailable.localizedDescription
+        }
+        if let controller = BrowserWindowController.keyWindowController() ?? mainController {
+            controller.showToast(message, showsCopyButton: true, duration: 12)
+        } else {
             NSApp.activate(ignoringOtherApps: true)
             let alert = NSAlert()
-            alert.messageText = "未打开网页"
+            alert.alertStyle = .warning
+            alert.messageText = "无法打开本机保护空间"
             alert.informativeText = message
-            alert.addButton(withTitle: "知道了")
-            alert.runModal()
+            alert.addButton(withTitle: "以无痕窗口打开")
+            alert.addButton(withTitle: "退出")
+            if alert.runModal() == .alertFirstButtonReturn {
+                openIncognitoWindow(nil)
+            } else {
+                NSApp.terminate(nil)
+            }
         }
     }
 
@@ -2270,8 +2457,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
              #selector(importCookiesMenu(_:)), #selector(pasteCookiesMenu(_:)), #selector(exportCookiesMenu(_:)),
              #selector(openFingerprintTestPage(_:)), #selector(toggleWebRTCProtection(_:)):
             return !profileMutationInProgress && !ProfileStore.metadataRecoveryRequired && mainController != nil
-        case #selector(zoomInAction(_:)), #selector(zoomOutAction(_:)), #selector(resetZoomAction(_:)):
+        case #selector(zoomInAction(_:)), #selector(zoomOutAction(_:)), #selector(resetZoomAction(_:)),
+             #selector(showFindBarAction(_:)), #selector(findNextAction(_:)), #selector(findPreviousAction(_:)):
             return (BrowserWindowController.keyWindowController() ?? mainController) != nil
+        case #selector(resetProfileHomepageAction(_:)):
+            return !profileMutationInProgress
+                && !ProfileStore.metadataRecoveryRequired
+                && ProfileStore.homepageString(for: ProfileStore.currentProfileID()) != nil
         case #selector(burnCurrentProfileData(_:)):
             return !profileMutationInProgress && !ProfileStore.metadataRecoveryRequired && mainController != nil
         case #selector(switchToProfile(_:)):
@@ -2297,8 +2489,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                 && canUseProfile(currentID)
                 && currentID != ProfileStore.startupProfileID()
         case #selector(addProfileAction(_:)), #selector(importProfileAction(_:)), #selector(cloneCurrentProfileAction(_:)):
-            if #available(macOS 15.0, *) { return !profileMutationInProgress && !profileSwitchInProgress && !ProfileStore.metadataRecoveryRequired && ProfileStore.deviceProfileInventoryReadable }
-            return false
+            return isProtectedSpaceCreationAvailable
+                && !profileMutationInProgress
+                && !profileSwitchInProgress
+                && !ProfileStore.metadataRecoveryRequired
+                && ProfileStore.deviceProfileInventoryReadable
         case #selector(renameCurrentProfileAction(_:)):
             return !profileMutationInProgress
                 && !ProfileStore.metadataRecoveryRequired
@@ -2368,20 +2563,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         menu.addItem(NSMenuItem.separator())
         let setHomeItem = menu.addItem(withTitle: "设置当前空间首页…", action: #selector(setProfileHomepageAction(_:)), keyEquivalent: "")
         setHomeItem.target = self
+        let resetHomeItem = menu.addItem(withTitle: "恢复默认首页", action: #selector(resetProfileHomepageAction(_:)), keyEquivalent: "")
+        resetHomeItem.target = self
+        resetHomeItem.isEnabled = ProfileStore.homepageString(for: currentID) != nil
         let setDefaultTitle = currentID == defaultID ? "已是启动默认空间" : "设为启动默认空间"
         let setDefaultItem = menu.addItem(withTitle: setDefaultTitle, action: #selector(setCurrentProfileAsDefaultAction(_:)), keyEquivalent: "")
         setDefaultItem.target = self
         setDefaultItem.isEnabled = canUseProfile(currentID) && currentID != defaultID
         menu.addItem(NSMenuItem.separator())
+        let canCreateProtected = isProtectedSpaceCreationAvailable
+            && !profileMutationInProgress
+            && !profileSwitchInProgress
+            && !ProfileStore.metadataRecoveryRequired
+            && ProfileStore.deviceProfileInventoryReadable
         let addItem = menu.addItem(withTitle: "新建账号空间…", action: #selector(addProfileAction(_:)), keyEquivalent: "")
         addItem.target = self
-        addItem.isEnabled = isolationAvailable
+        addItem.isEnabled = canCreateProtected
         addItem.toolTip = "创建独立的本机保护空间，新账号首次使用需登录。"
+        let cloneItem = menu.addItem(withTitle: "克隆当前空间…", action: #selector(cloneCurrentProfileAction(_:)), keyEquivalent: "")
+        cloneItem.target = self
+        cloneItem.isEnabled = canCreateProtected
+        cloneItem.toolTip = "复制当前空间的首页和增强隐私设置到独立新空间，可选复制 cookies。"
         let exportItem = menu.addItem(withTitle: "导出当前空间配置…", action: #selector(exportCurrentProfileAction(_:)), keyEquivalent: "")
         exportItem.target = self
         let importItem = menu.addItem(withTitle: "导入空间配置…", action: #selector(importProfileAction(_:)), keyEquivalent: "")
         importItem.target = self
-        importItem.isEnabled = isolationAvailable
+        importItem.isEnabled = canCreateProtected
         let renameItem = menu.addItem(withTitle: "重命名当前空间…", action: #selector(renameCurrentProfileAction(_:)), keyEquivalent: "")
         renameItem.target = self
         renameItem.isEnabled = isolationAvailable || currentID == defaultProfileID
@@ -2406,9 +2613,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         inspectOrphansItem.target = self
         inspectOrphansItem.isEnabled = isolationAvailable
 
-        if !isolationAvailable {
+        if !isProtectedSpaceCreationAvailable {
             menu.addItem(NSMenuItem.separator())
-            let hint = menu.addItem(withTitle: "账号空间隔离需要 macOS 14 或更新版本", action: nil, keyEquivalent: "")
+            let hintTitle = !isolationAvailable
+                ? "多账号空间隔离需要 macOS 14 或更新版本"
+                : "新建本机保护空间需要 macOS 15 或更新版本与安全隔区"
+            let hint = menu.addItem(withTitle: hintTitle, action: nil, keyEquivalent: "")
             hint.isEnabled = false
         }
     }
@@ -2416,6 +2626,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     private var isProfileIsolationAvailable: Bool {
         if #available(macOS 14.0, *) {
             return true
+        }
+        return false
+    }
+
+    private var isProtectedSpaceCreationAvailable: Bool {
+        if #available(macOS 15.0, *) {
+            return SecureEnclave.isAvailable
         }
         return false
     }
@@ -2468,7 +2685,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         updateEnhancedPrivacyMenuItem()
 
         menu.addItem(NSMenuItem.separator())
-        let privacyStatusItem = menu.addItem(withTitle: "隐私状态...", action: #selector(showPrivacyStatus(_:)), keyEquivalent: "")
+        let privacyStatusItem = menu.addItem(withTitle: "隐私状态…", action: #selector(showPrivacyStatus(_:)), keyEquivalent: "")
         privacyStatusItem.target = self
         let fingerprintTestItem = menu.addItem(withTitle: "打开指纹检测页", action: #selector(openFingerprintTestPage(_:)), keyEquivalent: "")
         fingerprintTestItem.target = self
@@ -2566,12 +2783,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     }
 
     private func ensureIsolationAvailable() -> Bool {
-        if #available(macOS 15.0, *) {
+        if isProtectedSpaceCreationAvailable {
             return true
         }
         let alert = NSAlert()
         alert.messageText = "无法新建账号空间"
-        alert.informativeText = "新建受保护的账号空间需要 macOS 15 或更新版本以及本机安全隔区；不会降级创建普通空间。"
+        alert.informativeText = "新建受保护的账号空间需要 macOS 15 或更新版本以及本机安全隔区（Secure Enclave）；不会降级创建普通空间。"
         alert.alertStyle = .warning
         alert.addButton(withTitle: "知道了")
         alert.runModal()
@@ -2773,20 +2990,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
 
     private func presentAlert(_ text: String, style: NSAlert.Style) {
         let safeText = DiagnosticRedactor.text(text)
-        (BrowserWindowController.keyWindowController() ?? mainController)?.showToast(
-            safeText, actionTitle: style == .warning ? "复制诊断信息" : nil,
-            action: {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(safeText, forType: .string)
-            }, duration: style == .warning ? 12 : 6)
+        if let controller = BrowserWindowController.keyWindowController() ?? mainController {
+            controller.showToast(
+                safeText,
+                actionTitle: style == .warning ? "复制诊断信息" : nil,
+                action: {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(safeText, forType: .string)
+                },
+                showsCopyButton: style == .warning,
+                duration: style == .warning ? 12 : 6
+            )
+            return
+        }
+        let alert = NSAlert()
+        alert.messageText = style == .warning ? "操作未完成" : "ChatGPT Swift"
+        alert.informativeText = safeText
+        alert.alertStyle = style
+        alert.addButton(withTitle: "知道了")
+        alert.runModal()
     }
 
-    private func promptForURL(title: String, message: String, initial: String, completion: @escaping (URL?) -> Void) {
+    private func promptForURL(
+        title: String,
+        message: String,
+        initial: String,
+        confirmTitle: String = "前往",
+        completion: @escaping (URL?) -> Void
+    ) {
         let alert = NSAlert()
         alert.messageText = title
         alert.informativeText = message
         alert.alertStyle = .informational
-        alert.addButton(withTitle: "前往")
+        alert.addButton(withTitle: confirmTitle)
         alert.addButton(withTitle: "取消")
         let textField = NSTextField(frame: NSRect(x: 0, y: 0, width: 360, height: 24))
         textField.stringValue = initial
@@ -2830,13 +3066,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         alert.window.initialFirstResponder = textField
 
         let response = alert.runModal()
+        guard response == .alertFirstButtonReturn else {
+            completion(nil)
+            return
+        }
         let trimmed = textField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        if response == .alertFirstButtonReturn,
-           !trimmed.isEmpty,
+        if !trimmed.isEmpty,
            trimmed.count <= 256,
            !trimmed.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) {
             completion(trimmed)
         } else {
+            let warn = NSAlert()
+            warn.messageText = "空间名称无效"
+            warn.informativeText = "请输入 1 至 256 个有效字符，且不要包含控制字符。"
+            warn.alertStyle = .warning
+            warn.addButton(withTitle: "知道了")
+            warn.runModal()
             completion(nil)
         }
     }
@@ -2849,5 +3094,28 @@ extension AppDelegate: UNUserNotificationCenterDelegate {
         withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
     ) {
         completionHandler([])
+    }
+
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else {
+                completionHandler()
+                return
+            }
+            NSApp.activate(ignoringOtherApps: true)
+            if let controller = self.mainController {
+                if controller.window.isMiniaturized {
+                    controller.window.deminiaturize(nil)
+                }
+                controller.show()
+            } else if let quick = self.quickController {
+                quick.show()
+            }
+            completionHandler()
+        }
     }
 }

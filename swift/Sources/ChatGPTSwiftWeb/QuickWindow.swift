@@ -9,9 +9,20 @@ struct QuickWindowShortcut: Codable, Equatable {
     static let standard = QuickWindowShortcut(keyCode: 49, modifiers: NSEvent.ModifierFlags([.command, .shift]).rawValue, character: "空格")
 
     var flags: NSEvent.ModifierFlags { NSEvent.ModifierFlags(rawValue: modifiers) }
+    var isReservedSystemShortcut: Bool {
+        let relevant = flags.intersection([.command, .option, .control, .shift])
+        // Protect core macOS / application command-only shortcuts.
+        if relevant == [.command] {
+            let reservedKeyCodes: Set<UInt16> = [4, 12, 13, 43, 46, 48, 49] // H, Q, W, ,, M, Tab, Space
+            return reservedKeyCodes.contains(keyCode)
+        }
+        return false
+    }
     var isValid: Bool {
         keyCode <= 126 && !character.isEmpty && character.count <= 16 &&
-        !flags.intersection([.command, .control, .option]).isEmpty
+        !character.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) &&
+        !flags.intersection([.command, .control, .option]).isEmpty &&
+        !isReservedSystemShortcut
     }
     var label: String {
         (flags.contains(.control) ? "⌃" : "") + (flags.contains(.option) ? "⌥" : "") +
@@ -93,6 +104,7 @@ final class ShortcutRecorderButton: NSButton {
     private var shortcut: QuickWindowShortcut
     private let onChange: (QuickWindowShortcut) -> Void
     override var acceptsFirstResponder: Bool { true }
+    var isRecording: Bool { recording }
 
     init(shortcut: QuickWindowShortcut, onChange: @escaping (QuickWindowShortcut) -> Void) {
         self.shortcut = shortcut
@@ -106,34 +118,76 @@ final class ShortcutRecorderButton: NSButton {
     }
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func updateShortcut(_ shortcut: QuickWindowShortcut) {
+        self.shortcut = shortcut
+        if !recording {
+            title = "更改快捷键：\(shortcut.label)"
+        }
+    }
+
     @objc private func recordShortcut() {
         recording = true
         title = "按下新的组合键，Esc 取消"
         window?.makeFirstResponder(self)
     }
+
+    override func resignFirstResponder() -> Bool {
+        if recording {
+            recording = false
+            title = "更改快捷键：\(shortcut.label)"
+        }
+        return super.resignFirstResponder()
+    }
+
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         guard recording else { return super.performKeyEquivalent(with: event) }
         keyDown(with: event)
         return true
     }
+
     override func keyDown(with event: NSEvent) {
         guard recording else { super.keyDown(with: event); return }
         if event.keyCode == 53 { recording = false; title = "更改快捷键：\(shortcut.label)"; return }
         let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
-        let character = event.keyCode == 49 ? "空格" : (event.charactersIgnoringModifiers ?? "").uppercased()
+        let character = Self.displayCharacter(for: event)
         let next = QuickWindowShortcut(keyCode: event.keyCode, modifiers: flags.rawValue, character: character)
+        if next.isReservedSystemShortcut {
+            title = "该快捷键为系统保留，请换一个组合，Esc 取消"
+            return
+        }
         guard next.isValid else { title = "请包含 ⌘、⌥ 或 ⌃，Esc 取消"; return }
         recording = false
         shortcut = next
         title = "更改快捷键：\(next.label)"
         onChange(next)
     }
+
+    private static func displayCharacter(for event: NSEvent) -> String {
+        switch event.keyCode {
+        case 49: return "空格"
+        case 36, 76: return "↩"
+        case 48: return "⇥"
+        case 51: return "⌫"
+        case 117: return "⌦"
+        case 123: return "←"
+        case 124: return "→"
+        case 125: return "↓"
+        case 126: return "↑"
+        default:
+            let raw = (event.charactersIgnoringModifiers ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !raw.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else {
+                return ""
+            }
+            return raw.uppercased()
+        }
+    }
 }
 
 extension AppDelegate {
     @MainActor
     func configureQuickWindowHotKey() {
-        QuickWindowHotKey.shared.action = { [weak self] in self?.showQuickWindow(nil) }
+        QuickWindowHotKey.shared.action = { [weak self] in self?.toggleQuickWindowFromHotKey() }
         if QuickWindowPreferences.isEnabled { _ = QuickWindowHotKey.shared.register(QuickWindowPreferences.shortcut) }
     }
 
@@ -156,6 +210,15 @@ extension AppDelegate {
             mainController?.showToast(QuickWindowHotKey.shared.statusText, duration: 10)
         } else { QuickWindowPreferences.shortcut = shortcut }
         refreshNativeUtilityWindows()
+    }
+
+    @MainActor
+    func toggleQuickWindowFromHotKey() {
+        if NSApp.isActive, let quick = quickController, quick.window.isVisible, quick.window.isKeyWindow {
+            quick.window.orderOut(nil)
+            return
+        }
+        showQuickWindow(nil)
     }
 
     @MainActor @objc func showQuickWindow(_ sender: Any?) {

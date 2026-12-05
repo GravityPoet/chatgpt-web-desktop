@@ -1,6 +1,37 @@
 import Foundation
 
+enum ConversationNavigatorSettings {
+    private static let enabledKey = "ChatGPTSwiftWeb.ConversationNavigatorEnabled"
+
+    static func isEnabled(defaults: UserDefaults = .standard) -> Bool {
+        if defaults.object(forKey: enabledKey) == nil {
+            return true
+        }
+        return defaults.bool(forKey: enabledKey)
+    }
+
+    static func setEnabled(_ enabled: Bool, defaults: UserDefaults = .standard) {
+        defaults.set(enabled, forKey: enabledKey)
+    }
+}
+
 extension BrowserWindowController {
+    static func refreshConversationNavigatorPreferences() {
+        let enabled = ConversationNavigatorSettings.isEnabled()
+        for controller in allLiveControllers {
+            controller.applyConversationNavigatorPreference(enabled: enabled)
+        }
+    }
+
+    func applyConversationNavigatorPreference(enabled: Bool = ConversationNavigatorSettings.isEnabled()) {
+        guard !isDisposing, Self.canInjectPromptContent(into: webView.url) else { return }
+        let flag = enabled ? "true" : "false"
+        webView.evaluateJavaScript("""
+        window.__chatgptSwiftConversationNavigatorEnabled = \(flag);
+        window.__chatgptSwiftConversationNavigator?.setEnabled?.(\(flag));
+        """, completionHandler: nil)
+    }
+
     func refreshConversationNavigatorDiagnostics() {
         guard !isDisposing, Self.canInjectPromptContent(into: webView.url) else { return }
         webView.evaluateJavaScript("window.__chatgptSwiftConversationNavigator?.diagnose() ?? null") { [weak self] result, _ in
@@ -16,6 +47,7 @@ extension BrowserWindowController {
             if let paths = values["apiPaths"] as? [String] {
                 self.conversationNavigatorDiagnostics += ", apiPaths=" + paths.prefix(10).joined(separator: "|")
             }
+            NotificationCenter.default.post(name: .chatGPTSwiftDiagnosticsDidRefresh, object: self)
         }
     }
 
@@ -38,6 +70,7 @@ extension BrowserWindowController {
       const state = {path:location.pathname, entries:[], mounted:[], indexed:[], buttons:[], active:0,
         rail:null, list:null, preview:null, title:null, answer:null, main:null, root:null,
         timer:0, frame:0, observer:null, sizes:null, updates:0, scans:0, hover:-1, jump:0, disposed:false,
+        enabled: window.__chatgptSwiftConversationNavigatorEnabled !== false,
         apiRequests:0,apiResponses:0,apiShape:'',apiType:'',messageIndex:new Map(),hasEarlier:false,indexAbort:null};
       const clamp = (value,low,high) => Math.max(low,Math.min(value,high));
       const visible = node => {
@@ -194,7 +227,7 @@ extension BrowserWindowController {
       };
       const layout = () => {
         state.frame=0;
-        if(state.disposed || !state.main || !state.rail || blocked()) return;
+        if(state.disposed || !state.enabled || !state.main || !state.rail || blocked()) return;
         const rect=state.main.getBoundingClientRect();
         const rootRect=state.root===document.scrollingElement ? rect : state.root.getBoundingClientRect();
         const top=Math.max(64,rootRect.top+16);
@@ -202,8 +235,7 @@ extension BrowserWindowController {
         state.rail.style.top=top+'px';
         const available=Math.max(60,Math.min(innerHeight-140,rootRect.bottom)-top-16);
         state.list.style.maxHeight=available+'px';
-        const rowHeight=Math.max(4,Math.min(12,available/Math.max(1,state.entries.length)));
-        state.buttons.forEach(button=>{button.style.height=rowHeight+'px';});
+        state.buttons.forEach(button=>{button.style.height='12px';});
         let active=state.active;
         const anchor=rootRect.top+Math.min(160,rootRect.height*.28);
         state.entries.forEach((entry,index) => {
@@ -268,6 +300,11 @@ extension BrowserWindowController {
       const refresh = () => {
         state.timer=0;
         if(state.disposed) return;
+        if(!state.enabled) {
+          hidePreview();
+          if(state.rail) state.rail.hidden=true;
+          return;
+        }
         resetRoute();
         if(blocked()) {if(state.rail) state.rail.hidden=true;return;}
         const result=scan();
@@ -341,21 +378,28 @@ extension BrowserWindowController {
         if(entries.length) {resetRoute();state.indexed=entries;schedule();}
       };
       const loadEarlier = async (payload,id,url,request,init) => {
-        if(!Array.isArray(payload.messages) || payload.page_info?.has_previous_page!==true || state.indexAbort) return;
+        if(!state.enabled || !Array.isArray(payload.messages) || payload.page_info?.has_previous_page!==true || state.indexAbort) return;
         const controller=new AbortController();state.indexAbort=controller;
         const seen=new Set();
+        const maxPages=5;
         try {
-          for(let page=0;page<100 && state.messageIndex.size<10000;page++) {
-            if(state.disposed || blocked() || id!==conversationID() || controller.signal.aborted) return;
+          for(let page=0;page<maxPages && state.messageIndex.size<10000;page++) {
+            if(state.disposed || !state.enabled || blocked() || id!==conversationID() || controller.signal.aborted) return;
             const cursor=payload.page_info?.start_cursor;
             if(payload.page_info?.has_previous_page!==true || typeof cursor!=='string' || !cursor || cursor.length>4096 || seen.has(cursor)) break;
             seen.add(cursor);
+            if(page>0) {
+              await new Promise(resolve => setTimeout(resolve,350));
+              if(state.disposed || !state.enabled || blocked() || id!==conversationID() || controller.signal.aborted) return;
+            }
             const nextURL=new URL(url.href);nextURL.searchParams.set('before',cursor);nextURL.searchParams.set('num_turns','100');
             const base=typeof request==='string'?nextURL.href:new Request(nextURL.href,request);
             const options={...init,method:'GET',signal:controller.signal};
             state.apiRequests++;
             const response=await Reflect.apply(originalFetch,window,[base,options]);
-            if(!response.ok || !response.headers.get('content-type')?.includes('json') || Number(response.headers.get('content-length') || 0)>25*1024*1024) break;
+            if(!response.ok || response.status===429 || response.status===403 ||
+                !response.headers.get('content-type')?.includes('json') ||
+                Number(response.headers.get('content-length') || 0)>25*1024*1024) break;
             const text=await response.text();
             if(text.length>25*1024*1024 || id!==conversationID() || controller.signal.aborted) break;
             payload=JSON.parse(text);state.apiResponses++;
@@ -366,6 +410,7 @@ extension BrowserWindowController {
       const originalFetch=window.fetch;
       const navigatorFetch=function(...args) {
         const promise=Reflect.apply(originalFetch,this,args);
+        if(state.disposed || !state.enabled) return promise;
         try {
           const request=args[0],url=new URL(typeof request==='string'?request:request.url,location.href);
           const method=String(args[1]?.method || request?.method || 'GET').toUpperCase();
@@ -377,7 +422,7 @@ extension BrowserWindowController {
             if(!response.ok || !response.headers.get('content-type')?.includes('json') ||
                 Number(response.headers.get('content-length') || 0)>25*1024*1024) return;
             response.clone().text().then(text => {
-              if(text.length<=25*1024*1024 && !state.disposed) {
+              if(text.length<=25*1024*1024 && !state.disposed && state.enabled) {
                 const payload=JSON.parse(text);state.apiResponses++;
                 const shape=(value,depth=0)=>Array.isArray(value)?'['+value.length+':'+(depth<2?shape(value[0],depth+1):typeof value[0])+']':
                   value && typeof value==='object' && depth<2?'{'+Object.entries(value).slice(0,16).map(([key,item])=>key+':'+shape(item,depth+1)).join(',')+'}':typeof value;
@@ -392,6 +437,17 @@ extension BrowserWindowController {
         return promise;
       };
       window.fetch=navigatorFetch;
+      const setEnabled = enabled => {
+        state.enabled=enabled!==false;
+        window.__chatgptSwiftConversationNavigatorEnabled=state.enabled;
+        if(!state.enabled) {
+          state.indexAbort?.abort();state.indexAbort=null;
+          hidePreview();
+          if(state.rail) state.rail.hidden=true;
+        } else {
+          schedule();
+        }
+      };
       const dispose = () => {
         state.disposed=true;state.jump++;clearTimeout(state.timer);cancelAnimationFrame(state.frame);
         state.observer?.disconnect();state.sizes?.disconnect();
@@ -409,8 +465,8 @@ extension BrowserWindowController {
         state.messageIndex.clear();
         state.indexAbort?.abort();state.indexAbort=null;
       };
-      window.__chatgptSwiftConversationNavigator={refresh:schedule,dispose,
-        diagnose:()=>({version:2,count:state.entries.length,mounted:state.mounted.length,indexed:state.indexed.length,
+      window.__chatgptSwiftConversationNavigator={refresh:schedule,dispose,setEnabled,
+        diagnose:()=>({version:2,enabled:state.enabled,count:state.entries.length,mounted:state.mounted.length,indexed:state.indexed.length,
           visible:!!state.rail && !state.rail.hidden,updates:state.updates,scans:state.scans,
           apiRequests:state.apiRequests,apiResponses:state.apiResponses,apiShape:state.apiShape,apiType:state.apiType,
           hasEarlier:state.hasEarlier,

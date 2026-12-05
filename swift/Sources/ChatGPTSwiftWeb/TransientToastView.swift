@@ -56,12 +56,19 @@ final class TransientToastView: NSVisualEffectView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    func show(message: String, actionTitle: String? = nil, action: (() -> Void)? = nil, duration: TimeInterval = 5) {
+    func show(
+        message: String,
+        actionTitle: String? = nil,
+        action: (() -> Void)? = nil,
+        showsCopyButton: Bool = false,
+        duration: TimeInterval = 5
+    ) {
         dismissWorkItem?.cancel()
         messageLabel.stringValue = message
+        copyButton.title = "复制诊断信息"
         actionButton.title = actionTitle ?? ""
         actionButton.isHidden = actionTitle == nil
-        copyButton.isHidden = actionTitle == nil || actionTitle == "复制诊断信息"
+        copyButton.isHidden = !showsCopyButton || actionTitle == "复制诊断信息"
         dismissButton.setAccessibilityLabel("关闭提示")
         self.action = action
         setAccessibilityLabel(message)

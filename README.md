@@ -3,8 +3,8 @@
 # ChatGPT Web Desktop
 
 <p align="center">
-  <strong>Use ChatGPT Web's visible model and reasoning controls in a fast, private 2.7 MB native desktop app.</strong><br>
-  <em>Keep the web selector and thinking controls in view for complex code, math, and research — wrapped in a lightweight, isolated Apple Silicon macOS shell (macOS 12+ arm64).</em>
+  <strong>Use ChatGPT Web's visible model and reasoning controls in a fast, private ~2 MB native desktop app.</strong><br>
+  <em>Keep the web selector, voice mode, and thinking controls in view for complex code, math, and research — wrapped in a lightweight, isolated Apple Silicon macOS shell (macOS 12+ arm64).</em>
 </p>
 
 <p align="center">
@@ -15,7 +15,7 @@
 
 <p align="center">
   <a href="https://github.com/GravityPoet/chatgpt-web-desktop/releases/latest/download/ChatGPT.Swift.dmg">
-    <img src="https://img.shields.io/badge/Download-ChatGPT.Swift.dmg%20(2.7MB)-007AFF?style=for-the-badge&logo=apple&logoColor=white" alt="Download ChatGPT Swift DMG">
+    <img src="https://img.shields.io/badge/Download-ChatGPT.Swift.dmg%20(~2MB)-007AFF?style=for-the-badge&logo=apple&logoColor=white" alt="Download ChatGPT Swift DMG">
   </a>
 </p>
 
@@ -23,84 +23,81 @@
 
 ## The Core Problem: Keeping the Web Workflow in Reach
 
-When working on difficult programming, architecture design, mathematical proofs, or deep research, **the visible model and reasoning controls matter**. ChatGPT Web may expose controls that differ from a native client or browser tab. This project keeps that web workflow in a focused native shell instead of adding another client-side router.
+When working on difficult programming, architecture design, mathematical proofs, or deep research, **the visible model, voice, and reasoning controls matter**. ChatGPT Web often exposes controls that differ from or arrive earlier than native desktop clients. This project keeps that web workflow in a focused native macOS shell instead of adding another client-side router.
 
 **The app cannot guarantee how the service routes, limits, or processes a request after it leaves the device.** It preserves the controls exposed by ChatGPT Web and does not claim to prevent server-side routing decisions.
 
 ## Before vs. After
 
-| Experience | Official App / Auto Browser Tab | ChatGPT Web Desktop |
+| Experience | Official App / Browser Tab | ChatGPT Web Desktop |
 |---|---|---|
-| **Thinking Effort Control** | Official clients may expose a different set of visible controls | **Direct web controls**: use the model picker and reasoning settings exposed by ChatGPT Web |
-| **Web Surface** | Official clients may expose a different set of web controls | **Use the model picker and tools currently visible to your account** |
-| **macOS Compatibility** | Locked to macOS 14+ Sonoma | **Native support for macOS 12.0+** (Monterey, Ventura, Sonoma, Sequoia) |
-| **App Footprint** | Heavy Electron wrappers (>150 MB) | **~2.7 MB DMG** (Native Swift arm64 binary for Apple Silicon) |
-| **Workspace Focus** | Buried in dozens of browser tabs | **Dedicated Dock tile**, window position restore & single-instance lock |
-| **Context Workflow** | Manual copy-pasting from notes | **1-click Apple Notes prompt insertion** (`Cmd+Option+N`) |
-| **Task Awareness** | Constantly checking if long reasoning finished | **Native macOS background notifications** when answers finish |
-| **Storage & Privacy** | Shared browser cookies & tracking | **Per-app / per-space WebView separation** where the selected route supports it; consent defaults remain local |
-| **Downloads** | `blob:`/`data:` links frequently fail in WebViews | **Native download bridge** auto-saves directly to `~/Downloads` |
-| **Draft Protection** | Reload or crash loses unsent prompt | **Automatic input draft recovery** restores unsent text |
+| **Web Model & Reasoning Controls** | Official clients may expose a different set of visible controls | **Direct web controls**: use the model picker, voice mode, and reasoning settings exposed by ChatGPT Web |
+| **macOS Compatibility** | Locked to macOS 14+ Sonoma | **Native Apple Silicon (`arm64`) app for macOS 12.0+** (multi-account isolation on macOS 14+; Secure Enclave protected spaces on macOS 15+) |
+| **App Footprint** | Heavy Electron wrappers (>150 MB) | **~2 MB DMG** (Native Swift + AppKit + WKWebView, arm64-only) |
+| **Workspace Focus** | Buried in dozens of browser tabs | **Dedicated Dock tile**, 680pt split-screen support, window position restore & single-instance lock |
+| **Desktop Ergonomics** | No native find bar or quick toggle | **Native Find Bar (`⌘F` / `⌘G`)**, floating **Quick Window (`⇧⌘Space`, `Esc` to hide)**, and **Conversation Question Rail** |
+| **Context Workflow** | Manual copy-pasting from notes | **1-click Apple Notes prompt insertion** (`⌘⌥N`) |
+| **Task Awareness** | Constantly checking if long reasoning finished | **Native macOS background notifications** (click to jump back to window) |
+| **Storage & Privacy** | Shared browser cookies & tracking | **Per-space isolated WebKit data stores**, default non-essential cookie rejection, and `0600` local draft storage |
+| **Downloads & Images** | `blob:`/`data:` links and Fake-IP proxies often fail in WebViews | **Native Download Center** (open, reveal, cancel, retry) + instant right-click image menu (download, copy image, copy address) |
+| **Draft Protection** | Reload or crash loses unsent prompt | **Private per-conversation draft recovery** (30-entry LRU / 30-day TTL, never stored in temporary chat or incognito) |
 
 ## Killer Features
 
-### 1. Keep ChatGPT Web's reasoning controls in reach
-Use the model picker and reasoning settings exposed by ChatGPT Web without adding another client-side router or replacing the page's controls. The wrapper preserves the web workflow for complex codebases, refactors, and research; it cannot guarantee how the service routes or limits a request after it leaves the app.
+### 1. Keep ChatGPT Web's visible controls in reach
+Use the model picker, voice mode, and reasoning settings exposed by ChatGPT Web without adding another client-side router or replacing the page's controls. The wrapper preserves the web workflow for complex codebases, refactors, and research; it cannot guarantee how the service routes or limits a request after it leaves the app.
 
-### 2. ChatGPT Web in a focused 2.7 MB desktop shell
-Use the ChatGPT Web surface and the tools currently available to your account without browser tab clutter. Built on native AppKit + WKWebView with a small footprint on macOS 12+ for Apple Silicon arm64.
+### 2. Focused ~2 MB native Apple Silicon shell
+Built on native AppKit + WKWebView with a tiny footprint (`arm64`-only, macOS 12.0+ deployment target). Supports split-screen layouts down to 680pt width, standard macOS shortcuts (`⌘F`, `⌘H`, `⌥⌘H`, `⌥⌘T`, `⌃⌘F`, `⌘,`), native JavaScript alert/confirm/prompt sheets, and Sparkle `2.10.1`.
 
 ### 3. Native macOS Integrations for Power Users
-- **Apple Notes Context Bridge (`Cmd+Option+N`)**: Instantly inject the title and body of your selected Apple Note into the prompt input box.
-- **Background Completion Alerts**: Get a native macOS notification the second a long reasoning chain finishes while you work in other apps.
-- **Auto-Download Bridge**: Intercepts `blob:` and `data:` download links generated by ChatGPT and saves them cleanly to `~/Downloads`.
-- **Crash & Reload Draft Recovery**: Preserves unsent prompts across page reloads or WebKit process restarts so you never lose detailed prompts.
+- **Apple Notes Context Bridge (`⌘⌥N`)**: Instantly inject the title and body of your selected Apple Note into the prompt box as clearly delimited reference context (never auto-sent).
+- **Native Find Bar (`⌘F` / `⌘G` / `⇧⌘G`)**: Search long conversations directly inside the window with Enter / Shift+Enter navigation and Esc dismissal.
+- **Floating Quick Window (`⇧⌘Space`)**: Optional global hotkey toggles a compact floating window bound to your current account space (`Esc` to hide).
+- **Conversation Question Navigator**: Subtle left-side question rail with hover previews and click-to-jump; toggleable in Settings.
+- **Background Completion Alerts**: Receive a native macOS notification when a long reply finishes in the background; click the notification to jump right back to the window.
+- **Download Center & Instant Image Menu**: Unified download ledger with progress, file size, timestamp, Open, Reveal in Finder, Cancel, and Retry; instant right-click image menu works seamlessly even behind Clash/Mihomo Fake-IP or system proxies.
+- **Private Draft Protection**: Preserves unsent prompts per space and conversation inside private `0600` Application Support files (never stored for temporary chat or incognito windows).
 
-### 4. Isolated Profiles & Default Cookie Privacy
-- **Independent Cookie Jar**: Keeps your ChatGPT credentials completely separate from Safari, Chrome, and system browsers.
-- **Consent Opt-Out**: Pre-sets official consent preferences to reject non-essential tracking cookies while preserving login.
-- **No project-operated relay**: Swift/Tauri use a direct path to `chatgpt.com` by default; Cloak can use a proxy selected by the user. The project does not operate analytics or relay servers.
+### 4. Isolated Account Spaces & Default Cookie Privacy
+- **Independent Storage**: Keeps ChatGPT credentials completely separate from Safari, Chrome, and other browsers. Multi-space `WKWebsiteDataStore` isolation works on macOS 14+; per-space Secure Enclave WebCrypto protection works on macOS 15+.
+- **Consent Opt-Out**: Pre-sets official OpenAI consent preferences to reject non-essential tracking cookies while preserving login.
+- **Transparent Network Surface**: Connects directly to `chatgpt.com` / OpenAI origins by default. The project operates no analytics or relay servers. Optional `ipwho.is` / `ipinfo.io` lookup runs only if you manually enable a custom fingerprint preset; `chatgpt.com/cdn-cgi/trace` is sampled only during active Cloudflare challenge diagnostics.
 
 ## Quick Start
 
-> **Prerequisites**: macOS 12.0+ on Apple Silicon (arm64) and an active ChatGPT account.
+> **Prerequisites**: Apple Silicon (`arm64`) Mac, macOS 12.0+ (macOS 14+ for multi-account isolation, macOS 15+ with Secure Enclave for protected spaces), and an active ChatGPT account.
 
 ### Option 1: Direct Download (Recommended)
 
-1. **Download** the latest [ChatGPT.Swift.dmg](https://github.com/GravityPoet/chatgpt-web-desktop/releases/latest/download/ChatGPT.Swift.dmg) (~2.7 MB) or visit the [Releases Page](https://github.com/GravityPoet/chatgpt-web-desktop/releases/latest) to inspect checksums and changelogs.
+1. **Download** the latest [ChatGPT.Swift.dmg](https://github.com/GravityPoet/chatgpt-web-desktop/releases/latest/download/ChatGPT.Swift.dmg) (~2 MB) or visit the [Releases Page](https://github.com/GravityPoet/chatgpt-web-desktop/releases) to inspect checksums and changelogs.
 2. Open the DMG and drag **ChatGPT Swift** into your `Applications` folder.
 3. Launch `ChatGPT Swift` and sign in with your OpenAI account.
 
-*(Note: On first launch of local self-signed builds, if macOS displays a developer verification prompt, click "Open Anyway" in **System Settings > Privacy & Security**).*
+*(Note: Builds use unified local self-signing rather than an Apple Developer ID. On first launch, if macOS displays a developer verification prompt, click "Open Anyway" in **System Settings > Privacy & Security**).*
 
-### Option 2: Build from Source
+### Option 2: Build & Install from Source
 
 ```bash
 git clone https://github.com/GravityPoet/chatgpt-web-desktop.git
 cd chatgpt-web-desktop/swift
+./packaging/install-local-app.sh
+```
+
+Or build an archive without installing:
+
+```bash
+cd chatgpt-web-desktop/swift
 ./packaging/make-app.sh
 ```
 
-The arm64 app will be created at `dist/ChatGPT Swift.zip`.
-
-## Who Needs This?
-
-- **Developers & Engineers**: Keep ChatGPT Web's visible model and reasoning controls available for complex debugging, architectural reviews, and code generation.
-- **Writers & Researchers**: Seamlessly insert research notes from Apple Notes and receive background alerts when deep reasoning finishes.
-- **Users on macOS 12 / 13**: Keep using a high-performance ChatGPT desktop client on Monterey and Ventura without being locked out by official app requirements.
-- **Multi-Account Power Users**: Maintain clean session boundaries between personal and work accounts without browser profile clutter.
+The arm64 archive is created at `dist/ChatGPT Swift.zip`.
 
 ## Implementations
 
-- **`swift/` (Primary macOS App)**: Native macOS AppKit + WKWebView wrapper. Native Apple Silicon arm64 binary for macOS 12+. (Recommended for Apple Silicon Mac users).
+- **`swift/` (Primary macOS App)**: Native macOS AppKit + WKWebView wrapper (`arm64`-only, macOS 12.0+, Sparkle `2.10.1`). Recommended for Apple Silicon Mac users.
 - **`tauri/` (Cross-Platform)**: Rust + Tauri v2 implementation; the current packaged macOS profile-isolation route requires macOS 14+, while Windows/Linux paths need target-environment validation.
 - **`cloak/` (Multi-Account)**: Specialized launcher for power users running multiple ChatGPT accounts with isolated Chromium profiles, fingerprint seeds, and network-derived timezone alignment.
-
-## Trust & Privacy
-
-- **Local Storage Only (Swift route)**: Session tokens and cookies are managed by the app's local WebKit data store on your Mac.
-- **Network path is explicit**: Swift and Tauri connect directly to `chatgpt.com` by default; the Cloak route can use a user-configured proxy. The project does not operate an analytics or relay service.
-- **Cookie Consent**: Automatically sets official OpenAI cookie preferences to reject non-essential cookies by default.
 
 ## Disclaimer
 
@@ -111,6 +108,6 @@ This is an independent open-source project and is not affiliated with, endorsed 
 <p align="center">
   <strong>Ready to keep your ChatGPT Web workflow focused?</strong><br><br>
   <a href="https://github.com/GravityPoet/chatgpt-web-desktop/releases/latest/download/ChatGPT.Swift.dmg">
-    <img src="https://img.shields.io/badge/Download-ChatGPT.Swift.dmg%20(2.7MB)-007AFF?style=for-the-badge&logo=apple&logoColor=white" alt="Download ChatGPT Swift DMG">
+    <img src="https://img.shields.io/badge/Download-ChatGPT.Swift.dmg%20(~2MB)-007AFF?style=for-the-badge&logo=apple&logoColor=white" alt="Download ChatGPT Swift DMG">
   </a>
 </p>

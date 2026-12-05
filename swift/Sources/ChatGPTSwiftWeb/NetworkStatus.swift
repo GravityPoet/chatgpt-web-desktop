@@ -20,7 +20,7 @@ enum NetworkAvailability: Equatable {
 @MainActor
 final class NetworkStatusMonitor {
     static let shared = NetworkStatusMonitor()
-    private let monitor = NWPathMonitor()
+    private var monitor: NWPathMonitor?
     private let queue = DispatchQueue(label: "ChatGPTSwiftWeb.NetworkStatus", qos: .utility)
     private(set) var availability: NetworkAvailability = .unknown
     private(set) var interfaceDescription = "未检查"
@@ -29,7 +29,9 @@ final class NetworkStatusMonitor {
     func start() {
         guard !started else { return }
         started = true
-        monitor.pathUpdateHandler = { [weak self] path in
+        let newMonitor = NWPathMonitor()
+        monitor = newMonitor
+        newMonitor.pathUpdateHandler = { [weak self] path in
             let next: NetworkAvailability
             if path.status != .satisfied {
                 next = .offline
@@ -52,12 +54,13 @@ final class NetworkStatusMonitor {
                     ])
             }
         }
-        monitor.start(queue: queue)
+        newMonitor.start(queue: queue)
     }
 
     func stop() {
         guard started else { return }
-        monitor.cancel()
+        monitor?.cancel()
+        monitor = nil
         started = false
     }
 }

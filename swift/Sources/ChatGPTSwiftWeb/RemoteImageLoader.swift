@@ -1,3 +1,5 @@
+import CFNetwork
+import ChatGPTSwiftWebCore
 import Darwin
 import Foundation
 
@@ -74,6 +76,7 @@ final class RemoteImageLoader: NSObject, URLSessionDataDelegate, URLSessionTaskD
     private let temporaryDirectory: URL
     private let sessionConfiguration: URLSessionConfiguration
     private let hostResolver: RemoteImageHostResolver
+    private let systemProxyEnabled: @Sendable () -> Bool
     private let delegateQueue: OperationQueue = {
         let queue = OperationQueue()
         queue.name = "ChatGPTSwiftWeb.RemoteImageLoader"
@@ -95,6 +98,7 @@ final class RemoteImageLoader: NSObject, URLSessionDataDelegate, URLSessionTaskD
         configuration: URLSessionConfiguration = .ephemeral,
         temporaryDirectory: URL = FileManager.default.temporaryDirectory,
         hostResolver: @escaping RemoteImageHostResolver = RemoteImageLoader.defaultHostResolver,
+        systemProxyEnabled: @escaping @Sendable () -> Bool = RemoteImageLoader.defaultSystemProxyCheck,
         progress: (@Sendable (Int64, Int64?) -> Void)? = nil,
         completion: @escaping Completion
     ) {
@@ -103,6 +107,7 @@ final class RemoteImageLoader: NSObject, URLSessionDataDelegate, URLSessionTaskD
         self.maximumBytes = maximumBytes
         self.temporaryDirectory = temporaryDirectory
         self.hostResolver = hostResolver
+        self.systemProxyEnabled = systemProxyEnabled
         self.completion = completion
         self.progress = progress
 
@@ -372,14 +377,19 @@ final class RemoteImageLoader: NSObject, URLSessionDataDelegate, URLSessionTaskD
             return Self.isBlocked(endpoint) ? .blockedAddress : nil
         }
 
+        let isTrustedAppHost = NavigationRules.isTrustedAppOrigin(scheme: "https", host: host)
+
         do {
             let resolvedAddresses = try hostResolver(host)
             guard !resolvedAddresses.isEmpty else {
-                return .dnsResolutionFailed
+                return (isTrustedAppHost && systemProxyEnabled()) ? nil : .dnsResolutionFailed
             }
             for resolvedAddress in resolvedAddresses {
                 guard let endpoint = Self.parseIPAddress(resolvedAddress) else {
                     return .dnsResolutionFailed
+                }
+                if isTrustedAppHost && Self.isProxyFakeIP(endpoint) {
+                    continue
                 }
                 if Self.isBlocked(endpoint) {
                     return .blockedAddress
@@ -387,7 +397,7 @@ final class RemoteImageLoader: NSObject, URLSessionDataDelegate, URLSessionTaskD
             }
             return nil
         } catch {
-            return .dnsResolutionFailed
+            return (isTrustedAppHost && systemProxyEnabled()) ? nil : .dnsResolutionFailed
         }
     }
 
@@ -432,6 +442,10 @@ final class RemoteImageLoader: NSObject, URLSessionDataDelegate, URLSessionTaskD
 
     private static let defaultHostResolver: RemoteImageHostResolver = { host in
         try resolveHost(host)
+    }
+
+    private static let defaultSystemProxyCheck: @Sendable () -> Bool = {
+        isSystemProxyEnabled()
     }
 
     private static func resolveHost(_ host: String) throws -> [String] {
@@ -492,6 +506,39 @@ final class RemoteImageLoader: NSObject, URLSessionDataDelegate, URLSessionTaskD
             return .ipv6(bytes)
         }
         return nil
+    }
+
+    private static func isProxyFakeIP(_ endpoint: ParsedIPAddress) -> Bool {
+        switch endpoint {
+        case let .ipv4(bytes):
+            guard bytes.count == 4 else { return false }
+            // TUN/Fake-IP resolvers (Clash, Mihomo, Surge, Sing-box) commonly allocate from
+            // RFC 2544 benchmark space (198.18.0.0/15) or CGNAT (100.64.0.0/10).
+            if bytes[0] == 198, (bytes[1] == 18 || bytes[1] == 19) {
+                return true
+            }
+            if bytes[0] == 100, (64...127).contains(bytes[1]) {
+                return true
+            }
+            return false
+        case .ipv6:
+            return false
+        }
+    }
+
+    static func isSystemProxyEnabled() -> Bool {
+        guard let proxySettings = CFNetworkCopySystemProxySettings()?.takeRetainedValue() as? [String: Any] else {
+            return false
+        }
+        let enableKeys = [
+            kCFNetworkProxiesHTTPEnable as String,
+            kCFNetworkProxiesHTTPSEnable as String,
+            kCFNetworkProxiesSOCKSEnable as String,
+            kCFNetworkProxiesProxyAutoConfigEnable as String,
+        ]
+        return enableKeys.contains { key in
+            (proxySettings[key] as? NSNumber)?.boolValue == true
+        }
     }
 
     private static func isBlocked(_ endpoint: ParsedIPAddress) -> Bool {

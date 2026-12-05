@@ -357,93 +357,111 @@ enum SafariUserAgentPolicy {
 
 enum FingerprintCatalog {
     static let offPresetID = "off"
-    static let defaultAcceptLanguages = ["zh-CN", "en-US"]
+    static var defaultAcceptLanguages: [String] {
+        let systemLanguages = Locale.preferredLanguages
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && $0.count <= 32 && !$0.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) }
+        if !systemLanguages.isEmpty {
+            return Array(systemLanguages.prefix(3))
+        }
+        return ["zh-CN", "en-US"]
+    }
 
     // Safari ships with macOS, so this uses the installed engine's product version. The fallback is
     // only for a damaged/missing Safari bundle and remains confined to an explicitly selected preset.
     private static let macSafariUserAgent = SafariUserAgentPolicy.currentCompleteMacUserAgent
         ?? "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)"
-    // iOS/iPadOS 26 freezes the UA OS token at 18_6 (like macOS freezes 10_15_7); the real OS major lives only in Version/ (26.0). Real devices report OS 18_6 — do NOT "correct" it to 26_0, that would be a detectable fake.
-    private static let iPadSafari17UserAgent = "Mozilla/5.0 (iPad; CPU OS 18_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1"
-    private static let iPhoneSafari17UserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1"
+    private static var mobileSafariVersion: String {
+        SafariUserAgentPolicy.installedSafariVersion ?? "26.0"
+    }
+    // iOS/iPadOS freezes the UA OS token at 18_6 (like macOS freezes 10_15_7); the real OS major lives in Version/.
+    private static var iPadSafariUserAgent: String {
+        "Mozilla/5.0 (iPad; CPU OS 18_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/\(mobileSafariVersion) Mobile/15E148 Safari/604.1"
+    }
+    private static var iPhoneSafariUserAgent: String {
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/\(mobileSafariVersion) Mobile/15E148 Safari/604.1"
+    }
 
-    static let presets: [FingerprintProfile] = [
-        FingerprintProfile(
-            presetID: "mba13",
-            displayName: "MacBook Air 13\" M2",
-            userAgent: macSafariUserAgent,
-            acceptLanguages: defaultAcceptLanguages,
-            platform: "MacIntel",
-            hardwareConcurrency: 8,
-            deviceMemory: 8,
-            screenWidth: 1470,
-            screenHeight: 956,
-            colorDepth: 24,
-            devicePixelRatio: 2.0,
-            maxTouchPoints: 0,
-            timezone: nil
-        ),
-        FingerprintProfile(
-            presetID: "mbp14",
-            displayName: "MacBook Pro 14\" M3",
-            userAgent: macSafariUserAgent,
-            acceptLanguages: defaultAcceptLanguages,
-            platform: "MacIntel",
-            hardwareConcurrency: 10,
-            deviceMemory: 16,
-            screenWidth: 1512,
-            screenHeight: 982,
-            colorDepth: 24,
-            devicePixelRatio: 2.0,
-            maxTouchPoints: 0,
-            timezone: nil
-        ),
-        FingerprintProfile(
-            presetID: "imac5k",
-            displayName: "iMac 27\" 5K",
-            userAgent: macSafariUserAgent,
-            acceptLanguages: defaultAcceptLanguages,
-            platform: "MacIntel",
-            hardwareConcurrency: 10,
-            deviceMemory: 32,
-            screenWidth: 2560,
-            screenHeight: 1440,
-            colorDepth: 30,
-            devicePixelRatio: 2.0,
-            maxTouchPoints: 0,
-            timezone: nil
-        ),
-        FingerprintProfile(
-            presetID: "ipad13",
-            displayName: "iPad Pro 12.9\"",
-            userAgent: iPadSafari17UserAgent,
-            acceptLanguages: defaultAcceptLanguages,
-            platform: "iPad",
-            hardwareConcurrency: 8,
-            deviceMemory: 8,
-            screenWidth: 1024,
-            screenHeight: 1366,
-            colorDepth: 24,
-            devicePixelRatio: 2.0,
-            maxTouchPoints: 10,
-            timezone: nil
-        ),
-        FingerprintProfile(
-            presetID: "iphone15pro",
-            displayName: "iPhone 15 Pro",
-            userAgent: iPhoneSafari17UserAgent,
-            acceptLanguages: defaultAcceptLanguages,
-            platform: "iPhone",
-            hardwareConcurrency: 6,
-            deviceMemory: 6,
-            screenWidth: 393,
-            screenHeight: 852,
-            colorDepth: 24,
-            devicePixelRatio: 3.0,
-            maxTouchPoints: 5,
-            timezone: nil
-        ),
-    ]
+    static var presets: [FingerprintProfile] {
+        let langs = defaultAcceptLanguages
+        return [
+            FingerprintProfile(
+                presetID: "mba13",
+                displayName: "MacBook Air 13\" M4",
+                userAgent: macSafariUserAgent,
+                acceptLanguages: langs,
+                platform: "MacIntel",
+                hardwareConcurrency: 10,
+                deviceMemory: 16,
+                screenWidth: 1470,
+                screenHeight: 956,
+                colorDepth: 24,
+                devicePixelRatio: 2.0,
+                maxTouchPoints: 0,
+                timezone: nil
+            ),
+            FingerprintProfile(
+                presetID: "mbp14",
+                displayName: "MacBook Pro 14\" M4",
+                userAgent: macSafariUserAgent,
+                acceptLanguages: langs,
+                platform: "MacIntel",
+                hardwareConcurrency: 10,
+                deviceMemory: 16,
+                screenWidth: 1512,
+                screenHeight: 982,
+                colorDepth: 24,
+                devicePixelRatio: 2.0,
+                maxTouchPoints: 0,
+                timezone: nil
+            ),
+            FingerprintProfile(
+                presetID: "imac5k",
+                displayName: "iMac 24\" M4 / 5K",
+                userAgent: macSafariUserAgent,
+                acceptLanguages: langs,
+                platform: "MacIntel",
+                hardwareConcurrency: 10,
+                deviceMemory: 24,
+                screenWidth: 2560,
+                screenHeight: 1440,
+                colorDepth: 30,
+                devicePixelRatio: 2.0,
+                maxTouchPoints: 0,
+                timezone: nil
+            ),
+            FingerprintProfile(
+                presetID: "ipad13",
+                displayName: "iPad Pro 13\" M4",
+                userAgent: iPadSafariUserAgent,
+                acceptLanguages: langs,
+                platform: "iPad",
+                hardwareConcurrency: 10,
+                deviceMemory: 8,
+                screenWidth: 1032,
+                screenHeight: 1376,
+                colorDepth: 24,
+                devicePixelRatio: 2.0,
+                maxTouchPoints: 10,
+                timezone: nil
+            ),
+            FingerprintProfile(
+                presetID: "iphone15pro",
+                displayName: "iPhone 16 Pro",
+                userAgent: iPhoneSafariUserAgent,
+                acceptLanguages: langs,
+                platform: "iPhone",
+                hardwareConcurrency: 6,
+                deviceMemory: 8,
+                screenWidth: 402,
+                screenHeight: 874,
+                colorDepth: 24,
+                devicePixelRatio: 3.0,
+                maxTouchPoints: 5,
+                timezone: nil
+            ),
+        ]
+    }
 
     static func preset(for id: String) -> FingerprintProfile? {
         presets.first { $0.presetID == id }
@@ -939,7 +957,7 @@ enum FingerprintCatalog {
         return FingerprintProfile(
             presetID: "random-\(UUID().uuidString)",
             displayName: "随机：iPad-ish",
-            userAgent: iPadSafari17UserAgent,
+            userAgent: iPadSafariUserAgent,
             acceptLanguages: defaultAcceptLanguages,
             platform: "iPad",
             hardwareConcurrency: cores,
@@ -965,7 +983,7 @@ enum FingerprintCatalog {
         return FingerprintProfile(
             presetID: "random-\(UUID().uuidString)",
             displayName: "随机：iPhone-ish",
-            userAgent: iPhoneSafari17UserAgent,
+            userAgent: iPhoneSafariUserAgent,
             acceptLanguages: defaultAcceptLanguages,
             platform: "iPhone",
             hardwareConcurrency: cores,
@@ -1490,6 +1508,45 @@ enum ProfileStore {
         setFingerprint(nil, for: profileID)
         UserDefaults.standard.removeObject(forKey: profileEnhancedPrivacyDefaultsPrefix + profileID)
         PromptDraftStore.clearDraft(for: profileID)
+    }
+
+    /// Removes orphaned per-profile preference keys (e.g. from deleted test spaces) whose UUID
+    /// does not belong to any active protected, legacy, or rollback profile.
+    @discardableResult
+    static func cleanupOrphanedMetadata(defaults: UserDefaults = .standard) -> Int {
+        guard !metadataRecoveryRequired, pendingDataMutation == nil, deviceProfileInventoryReadable else {
+            return 0
+        }
+        var knownIDs = Set<String>([defaultProfileID])
+        for profile in loadProfiles() {
+            knownIDs.insert(profile.id)
+        }
+        if let legacy = try? legacyProfilesForCleanup() {
+            for profile in legacy {
+                knownIDs.insert(profile.id)
+            }
+        }
+        if let original = try? deviceProfile() {
+            knownIDs.insert(original.id)
+        }
+        let prefixes = [
+            profileEnhancedPrivacyDefaultsPrefix,
+            profileFingerprintDefaultsPrefix,
+            profileFingerprintDisabledDefaultsPrefix,
+            profileHomepageDefaultsPrefix,
+        ]
+        var removedCount = 0
+        for key in defaults.dictionaryRepresentation().keys {
+            for prefix in prefixes where key.hasPrefix(prefix) {
+                let suffix = String(key.dropFirst(prefix.count))
+                if UUID(uuidString: suffix) != nil, !knownIDs.contains(suffix) {
+                    defaults.removeObject(forKey: key)
+                    removedCount += 1
+                }
+                break
+            }
+        }
+        return removedCount
     }
 
     private static var isProfileIsolationAvailable: Bool {

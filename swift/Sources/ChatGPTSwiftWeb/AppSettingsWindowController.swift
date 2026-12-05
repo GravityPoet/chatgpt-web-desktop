@@ -23,8 +23,11 @@ struct AppSettingsState {
     var autoOpenFinderAfterDownload: Bool = false
     var networkStatus: String = "未检查"
     var quickWindowEnabled: Bool = false
-    var quickWindowShortcut: String = "⌘⇧空格"
-
+    var quickWindowShortcut: String = "⇧⌘空格"
+    var conversationNavigatorEnabled: Bool = true
+    var hasCurrentDrafts: Bool = false
+    var notificationSettingsActionNeeded: Bool = false
+    var hasCustomHomepage: Bool = false
 }
 
 struct AppSettingsCallbacks {
@@ -44,7 +47,10 @@ struct AppSettingsCallbacks {
     var setQuickWindowEnabled: (Bool) -> Void = { _ in }
     var setQuickWindowShortcut: (QuickWindowShortcut) -> Void = { _ in }
     var showDownloads: @MainActor () -> Void = {}
-
+    var setConversationNavigatorEnabled: (Bool) -> Void = { _ in }
+    var openNotificationSettings: () -> Void = {}
+    var setCustomHomepage: () -> Void = {}
+    var resetHomepage: () -> Void = {}
 }
 
 final class AppSettingsWindowController: NSWindowController {
@@ -66,7 +72,22 @@ final class AppSettingsWindowController: NSWindowController {
             case .notes:
                 return "备忘录"
             case .distribution:
-                return "分发"
+                return "更新与分发"
+            }
+        }
+
+        var symbolName: String {
+            switch self {
+            case .general:
+                return "gearshape"
+            case .quickWindow:
+                return "bolt.horizontal.circle"
+            case .privacy:
+                return "hand.raised"
+            case .notes:
+                return "note.text"
+            case .distribution:
+                return "arrow.down.circle"
             }
         }
     }
@@ -78,6 +99,7 @@ final class AppSettingsWindowController: NSWindowController {
     private let contentStack = NSStackView()
     let contentScrollView = NSScrollView()
     private var sectionButtons: [NSButton] = []
+    private var shortcutRecorderButton: ShortcutRecorderButton?
 
     init(state: AppSettingsState, callbacks: AppSettingsCallbacks) {
         self.state = state
@@ -98,7 +120,7 @@ final class AppSettingsWindowController: NSWindowController {
 
         super.init(window: window)
         setupContent()
-        render()
+        render(preserveScroll: false)
     }
 
     @available(*, unavailable)
@@ -108,7 +130,11 @@ final class AppSettingsWindowController: NSWindowController {
 
     func update(state: AppSettingsState) {
         self.state = state
-        render()
+        // Never tear down the shortcut recorder while the user is actively recording a keystroke.
+        if selectedSection == .quickWindow, shortcutRecorderButton?.isRecording == true {
+            return
+        }
+        render(preserveScroll: true)
     }
 
     override func showWindow(_ sender: Any?) {
@@ -131,22 +157,32 @@ final class AppSettingsWindowController: NSWindowController {
         sidebar.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(sidebar)
 
+        let divider = NSBox()
+        divider.boxType = .separator
+        divider.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(divider)
+
         sidebarStack.orientation = .vertical
         sidebarStack.alignment = .leading
         sidebarStack.spacing = 4
-        sidebarStack.edgeInsets = NSEdgeInsets(top: 14, left: 12, bottom: 14, right: 10)
+        sidebarStack.edgeInsets = NSEdgeInsets(top: 14, left: 10, bottom: 14, right: 10)
         sidebarStack.translatesAutoresizingMaskIntoConstraints = false
         sidebar.addSubview(sidebarStack)
 
         for section in Section.allCases {
-            let button = NSButton(title: section.title, target: self, action: #selector(selectSection(_:)))
+            let button = NSButton(title: " " + section.title, target: self, action: #selector(selectSection(_:)))
             button.tag = section.rawValue
             button.isBordered = false
             button.alignment = .left
+            button.imagePosition = .imageLeading
+            button.image = NSImage(systemSymbolName: section.symbolName, accessibilityDescription: section.title)
+            button.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 13, weight: .medium)
             button.setButtonType(.momentaryChange)
+            button.wantsLayer = true
+            button.layer?.cornerRadius = 6
             button.translatesAutoresizingMaskIntoConstraints = false
-            button.heightAnchor.constraint(equalToConstant: 28).isActive = true
-            button.widthAnchor.constraint(equalToConstant: 128).isActive = true
+            button.heightAnchor.constraint(equalToConstant: 30).isActive = true
+            button.widthAnchor.constraint(equalToConstant: 140).isActive = true
             sidebarStack.addArrangedSubview(button)
             sectionButtons.append(button)
         }
@@ -182,13 +218,18 @@ final class AppSettingsWindowController: NSWindowController {
             sidebar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             sidebar.topAnchor.constraint(equalTo: root.topAnchor),
             sidebar.bottomAnchor.constraint(equalTo: root.bottomAnchor),
-            sidebar.widthAnchor.constraint(equalToConstant: 156),
+            sidebar.widthAnchor.constraint(equalToConstant: 162),
+
+            divider.leadingAnchor.constraint(equalTo: sidebar.trailingAnchor),
+            divider.topAnchor.constraint(equalTo: root.topAnchor),
+            divider.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+            divider.widthAnchor.constraint(equalToConstant: 1),
 
             sidebarStack.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor),
             sidebarStack.trailingAnchor.constraint(equalTo: sidebar.trailingAnchor),
             sidebarStack.topAnchor.constraint(equalTo: sidebar.topAnchor),
 
-            contentArea.leadingAnchor.constraint(equalTo: sidebar.trailingAnchor),
+            contentArea.leadingAnchor.constraint(equalTo: divider.trailingAnchor),
             contentArea.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             contentArea.topAnchor.constraint(equalTo: root.topAnchor),
             contentArea.bottomAnchor.constraint(equalTo: root.bottomAnchor),
@@ -215,18 +256,25 @@ final class AppSettingsWindowController: NSWindowController {
             return
         }
         selectedSection = section
-        render()
+        render(preserveScroll: false)
     }
 
-    private func render() {
+    private func render(preserveScroll: Bool) {
+        let savedOrigin = preserveScroll ? contentScrollView.contentView.bounds.origin : .zero
+
         for (index, button) in sectionButtons.enumerated() {
             let section = Section(rawValue: index)
             let isSelected = section == selectedSection
-            button.title = "\(isSelected ? "●" : " ") \(section?.title ?? "")"
+            button.title = "  \(section?.title ?? "")"
             button.font = .systemFont(ofSize: 13, weight: isSelected ? .semibold : .regular)
-            button.contentTintColor = isSelected ? .labelColor : .secondaryLabelColor
+            button.contentTintColor = isSelected ? .controlAccentColor : .secondaryLabelColor
+            button.layer?.backgroundColor = isSelected
+                ? NSColor.controlAccentColor.withAlphaComponent(0.14).cgColor
+                : NSColor.clear.cgColor
+            button.setAccessibilityValue(isSelected ? "已选中" : "未选中")
         }
 
+        shortcutRecorderButton = nil
         contentStack.arrangedSubviews.forEach { view in
             contentStack.removeArrangedSubview(view)
             view.removeFromSuperview()
@@ -244,49 +292,90 @@ final class AppSettingsWindowController: NSWindowController {
         case .distribution:
             renderDistribution()
         }
+
+        if preserveScroll {
+            contentScrollView.documentView?.layoutSubtreeIfNeeded()
+            contentScrollView.contentView.scroll(to: savedOrigin)
+            contentScrollView.reflectScrolledClipView(contentScrollView.contentView)
+        } else {
+            contentScrollView.contentView.scroll(to: .zero)
+            contentScrollView.reflectScrolledClipView(contentScrollView.contentView)
+        }
     }
 
     private func renderGeneral() {
-        addHeader("通用", "当前窗口仍然只加载 chatgpt.com，原生层负责窗口、状态、隐私和系统集成。")
+        addHeader("通用", "主窗口加载 chatgpt.com，原生层负责多账号空间隔离、草稿保护、下载、查找与系统集成。")
         addKeyValue("版本", state.appVersion)
         addKeyValue("当前账号空间", state.currentProfileName)
         addKeyValue("启动默认空间", state.startupProfileName)
         addKeyValue("当前空间首页", state.homepage)
+
+        let homepageRow = makeHorizontalRow([
+            makeButton("自定义首页…", action: #selector(setCustomHomepage(_:))),
+            makeButton("恢复默认首页", action: #selector(resetHomepage(_:)), enabled: state.hasCustomHomepage),
+        ])
+        contentStack.addArrangedSubview(homepageRow)
+
         addToggle(
             "在本机保留输入草稿",
-            detail: "仅在普通聊天和工作模式保存最近输入，临时聊天和无痕窗口不保存或恢复本机草稿。可从“编辑”菜单恢复或清除已保存的草稿。",
+            detail: "仅在普通聊天和工作模式按会话保存到本机私有文件（保留最近 30 条 / 30 天），临时聊天和无痕窗口不保存草稿。",
             state: state.promptDraftRestoreEnabled,
             action: #selector(togglePromptDraftRestore(_:))
         )
         addKeyValue("当前草稿", state.promptDraftSummary)
-        addActionButton("清除当前空间草稿", action: #selector(clearCurrentDraft(_:)))
+        contentStack.addArrangedSubview(
+            makeButton("清除当前空间草稿", action: #selector(clearCurrentDraft(_:)), enabled: state.hasCurrentDrafts)
+        )
+        addToggle(
+            "显示左侧对话问题导航",
+            detail: "在长对话左侧显示问题索引刻度，悬停预览、点击快速跳转；关闭后立即隐藏且不读取额外历史分页。",
+            state: state.conversationNavigatorEnabled,
+            action: #selector(toggleConversationNavigator(_:))
+        )
         addToggle(
             "后台完成通知",
-            detail: "窗口不在前台时，如果网页状态显示 ChatGPT 回复完成，则发送 macOS 通知。",
+            detail: "窗口不在前台时，如果网页状态显示 ChatGPT 回复完成，则发送 macOS 通知；点击通知可直接回到窗口。",
             state: state.backgroundCompletionNotificationsEnabled,
             action: #selector(toggleBackgroundCompletionNotifications(_:))
         )
-        addToggle("下载完成后自动打开 Finder", detail: "默认关闭。完成后仅显示应用内提示，可在下载中心查看。", state: state.autoOpenFinderAfterDownload, action: #selector(toggleAutoOpenFinder(_:)))
-        addKeyValue("网络状态", state.networkStatus)
         addKeyValue("通知权限", state.notificationPermissionStatus)
+        if state.notificationSettingsActionNeeded {
+            addActionButton("打开系统通知设置", action: #selector(openNotificationSettings(_:)))
+        }
+        addToggle(
+            "下载完成后自动打开 Finder",
+            detail: "默认关闭。完成后仅显示应用内提示，可在下载中心随时打开或定位文件。",
+            state: state.autoOpenFinderAfterDownload,
+            action: #selector(toggleAutoOpenFinder(_:))
+        )
+        addKeyValue("网络状态", state.networkStatus)
         addKeyValue("数据隔离", state.profileIsolation)
-        addActionButton("打开诊断", action: #selector(showDiagnostics(_:)))
-        addActionButton("打开下载中心", action: #selector(showDownloads(_:)))
+        contentStack.addArrangedSubview(makeHorizontalRow([
+            makeButton("打开诊断", action: #selector(showDiagnostics(_:))),
+            makeButton("打开下载中心", action: #selector(showDownloads(_:))),
+        ]))
     }
 
     private func renderQuickWindow() {
-        addHeader("快速窗口", "默认关闭。启用后可用全局快捷键打开轻量输入窗口，直接输入、发送并阅读回复。")
-        addToggle("启用快速窗口", detail: "首次使用时加载页面，关闭后释放窗口；再次呼出沿用当前账号空间。", state: state.quickWindowEnabled, action: #selector(toggleQuickWindow(_:)))
+        addHeader("快速窗口", "默认关闭。启用后可用全局快捷键呼出或收起悬浮轻量窗口，直接输入、发送并阅读回复。")
+        addToggle(
+            "启用快速窗口",
+            detail: "首次使用时加载页面，沿用当前账号空间；再次按下快捷键可快速收起，按 Esc 也可关闭窗口。",
+            state: state.quickWindowEnabled,
+            action: #selector(toggleQuickWindow(_:))
+        )
         let recorder = ShortcutRecorderButton(shortcut: QuickWindowPreferences.shortcut) { [weak self] shortcut in
             self?.callbacks.setQuickWindowShortcut(shortcut)
         }
+        recorder.isEnabled = state.quickWindowEnabled
+        shortcutRecorderButton = recorder
         contentStack.addArrangedSubview(recorder)
+        addKeyValue("当前快捷键", state.quickWindowShortcut)
         addKeyValue("快捷键状态", QuickWindowHotKey.shared.statusText)
-
     }
 
     private func renderPrivacy() {
-        addHeader("隐私", "这些设置会立即写入本机偏好，并应用到窗口标题或当前空间的隐私行为。")
+        addHeader("隐私", "这些设置会立即写入本机偏好，并应用到窗口标题、工具栏或当前空间的隐私策略。")
         addWindowTitleDisplayOptions()
         addToggle(
             "WebRTC 防护",
@@ -296,7 +385,7 @@ final class AppSettingsWindowController: NSWindowController {
         )
         addToggle(
             "默认拒绝 ChatGPT 非必要 Cookie",
-            detail: "默认开启。为每个隔离空间预置 ChatGPT 官方 Consent Cookie 的拒绝值，保留登录、安全和功能所需 Cookie；关闭时只清理本 App 预置的四个 Consent Cookie，随后可在网页 Cookie Preferences 中自行选择。",
+            detail: "默认开启。为每个隔离空间预置 ChatGPT 官方 Consent Cookie 的拒绝值，保留登录、安全和功能所需 Cookie；关闭时只清理本 App 预置的四个 Consent Cookie。",
             state: state.rejectNonEssentialCookiesEnabled,
             action: #selector(toggleRejectNonEssentialCookies(_:))
         )
@@ -322,7 +411,7 @@ final class AppSettingsWindowController: NSWindowController {
         stack.spacing = 5
         stack.translatesAutoresizingMaskIntoConstraints = false
 
-        let titleLabel = NSTextField(labelWithString: "窗口标题显示")
+        let titleLabel = NSTextField(labelWithString: "账号标识显示（工具栏与窗口标题）")
         titleLabel.font = .systemFont(ofSize: 13, weight: .medium)
         titleLabel.textColor = .labelColor
         stack.addArrangedSubview(titleLabel)
@@ -340,7 +429,7 @@ final class AppSettingsWindowController: NSWindowController {
         }
 
         let detailLabel = wrappingLabel(
-            "默认不显示账号信息。Profile 名称模式会把纯邮箱自动缩短为 @ 前面的部分，但该部分仍可能包含姓名或手机号。",
+            "默认不显示账号信息。账号名称模式会把纯邮箱自动缩短为 @ 前面的部分，但该部分仍可能包含姓名或手机号。",
             color: .secondaryLabelColor
         )
         detailLabel.font = .systemFont(ofSize: 12, weight: .regular)
@@ -353,29 +442,26 @@ final class AppSettingsWindowController: NSWindowController {
         case .appNameOnly:
             return "仅显示 ChatGPT Swift"
         case .profileName:
-            return "显示 Profile 名称"
+            return "显示账号空间名称"
         case .fullProfileName:
             return "显示完整邮箱"
         }
     }
 
     private func renderNotes() {
-        addHeader("备忘录", "读取 Apple Notes 列表中当前选中的第一条备忘录标题和正文（超长内容会截断），并插入网页输入框；不会自动发送，也不读取 IDE、Terminal 或代码工程。")
+        addHeader("备忘录", "使用 ⌘⌥N 读取 Apple Notes 列表中当前选中的第一条备忘录标题和正文（超长内容会截断），并插入网页输入框；不会自动发送，也不读取 IDE、Terminal 或代码工程。")
         addKeyValue("自动化权限", state.notesAutomationStatus)
         addActionButton("打开系统自动化设置", action: #selector(openNotesAutomationPrivacy(_:)))
     }
 
     private func renderDistribution() {
-        addHeader("分发", "本地统一自签名适合本机安装和 GitHub Releases 手动检查；跨设备 Sparkle 自动更新需要稳定、受系统信任的 Developer ID 签名与 EdDSA appcast。")
+        addHeader("更新与分发", "当前版本采用本机统一自签名，可通过 GitHub Releases 一键检查 ChatGPT Swift 新版本；如需全自动后台更新，需另行配置 Developer ID 签名与 Sparkle Appcast。")
         addKeyValue("更新状态", state.updateStatus)
         addKeyValue("签名策略", state.distributionStatus)
-        let buttonRow = NSStackView()
-        buttonRow.orientation = .horizontal
-        buttonRow.alignment = .centerY
-        buttonRow.spacing = 10
-        buttonRow.translatesAutoresizingMaskIntoConstraints = false
-        buttonRow.addArrangedSubview(makeButton("检查更新", action: #selector(checkForUpdates(_:))))
-        buttonRow.addArrangedSubview(makeButton("打开发行页", action: #selector(openReleasePage(_:))))
+        let buttonRow = makeHorizontalRow([
+            makeButton("检查更新", action: #selector(checkForUpdates(_:))),
+            makeButton("打开发行页", action: #selector(openReleasePage(_:))),
+        ])
         contentStack.addArrangedSubview(buttonRow)
     }
 
@@ -435,10 +521,20 @@ final class AppSettingsWindowController: NSWindowController {
         contentStack.addArrangedSubview(makeButton(title, action: action))
     }
 
-    private func makeButton(_ title: String, action: Selector) -> NSButton {
+    private func makeHorizontalRow(_ views: [NSView]) -> NSStackView {
+        let row = NSStackView(views: views)
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 10
+        row.translatesAutoresizingMaskIntoConstraints = false
+        return row
+    }
+
+    private func makeButton(_ title: String, action: Selector, enabled: Bool = true) -> NSButton {
         let button = NSButton(title: title, target: self, action: action)
         button.bezelStyle = .rounded
         button.controlSize = .regular
+        button.isEnabled = enabled
         return button
     }
 
@@ -464,7 +560,13 @@ final class AppSettingsWindowController: NSWindowController {
 
     @objc private func toggleQuickWindow(_ sender: NSButton) { callbacks.setQuickWindowEnabled(sender.state == .on) }
 
+    @objc private func toggleConversationNavigator(_ sender: NSButton) { callbacks.setConversationNavigatorEnabled(sender.state == .on) }
 
+    @objc private func openNotificationSettings(_ sender: Any?) { callbacks.openNotificationSettings() }
+
+    @objc private func setCustomHomepage(_ sender: Any?) { callbacks.setCustomHomepage() }
+
+    @objc private func resetHomepage(_ sender: Any?) { callbacks.resetHomepage() }
 
     @objc private func showDownloads(_ sender: Any?) { callbacks.showDownloads() }
 

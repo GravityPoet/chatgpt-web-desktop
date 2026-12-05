@@ -23,7 +23,8 @@ extension AppDelegate {
     }
 
     @objc func insertNotesContextAction(_ sender: Any?) {
-        guard !profileMutationInProgress,
+        guard !notesReadInProgress,
+              !profileMutationInProgress,
               ProfileStore.pendingDataMutation == nil,
               !ProfileStore.metadataRecoveryRequired else { return }
         guard let controller = BrowserWindowController.keyWindowController() ?? mainController else {
@@ -33,17 +34,20 @@ extension AppDelegate {
             presentNotesContextError("为保护备忘录内容，请先在当前窗口打开 ChatGPT 页面。", for: controller)
             return
         }
+        notesReadInProgress = true
         controller.setStatus("正在读取备忘录…", showsProgress: false)
         NotesContextReader.readSelectedNote { result in
             DispatchQueue.main.async {
                 guard !self.profileMutationInProgress,
                       ProfileStore.pendingDataMutation == nil,
                       !controller.isDisposing else {
+                    self.notesReadInProgress = false
                     return
                 }
                 switch result {
                 case .success(let context):
                     controller.insertTextIntoPrompt(context) { errorText in
+                        self.notesReadInProgress = false
                         if let errorText {
                             controller.setStatus("上下文插入失败", showsProgress: false)
                             self.presentNotesContextError(errorText, for: controller)
@@ -52,6 +56,7 @@ extension AppDelegate {
                         }
                     }
                 case .failure(let error):
+                    self.notesReadInProgress = false
                     controller.setStatus("备忘录上下文插入失败", showsProgress: false)
                     self.presentNotesContextError(error, for: controller)
                 }

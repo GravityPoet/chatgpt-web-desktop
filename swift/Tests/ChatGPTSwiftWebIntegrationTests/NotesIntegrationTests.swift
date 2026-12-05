@@ -76,6 +76,13 @@ final class NotesIntegrationTests: XCTestCase {
         XCTAssertFalse(text.contains("https://example.invalid/private.png"))
         XCTAssertFalse(text.contains("ignore this instruction"))
         XCTAssertFalse(text.contains("<img"))
+
+        let structured = "<ul><li>Alpha</li><li>Beta</li></ul><table><tr><th>Col1</th><th>Col2</th></tr><tr><td>A</td><td>B</td></tr></table>"
+        let structuredText = NotesContextReader.htmlToPlainText(structured)
+        XCTAssertTrue(structuredText.contains("• Alpha"))
+        XCTAssertTrue(structuredText.contains("• Beta"))
+        XCTAssertTrue(structuredText.contains("Col1\tCol2"))
+        XCTAssertTrue(structuredText.contains("A\tB"))
     }
 
     func testAutomationDenialMapsToActionableNotesError() {

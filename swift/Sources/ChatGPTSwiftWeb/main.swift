@@ -22,20 +22,6 @@ enum SmokeTestEnvironment {
     }
 }
 
-struct GitHubRelease: Decodable {
-    let tagName: String
-    let name: String?
-    let htmlURL: String?
-    let publishedAt: String?
-
-    enum CodingKeys: String, CodingKey {
-        case tagName = "tag_name"
-        case name
-        case htmlURL = "html_url"
-        case publishedAt = "published_at"
-    }
-}
-
 struct ProcessRunResult {
     let exitCode: Int32
     let output: String

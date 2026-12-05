@@ -167,18 +167,37 @@ final class ConversationNavigatorTests: XCTestCase {
         load(Self.page((1...60).map { Self.turn("问题 \($0)", answer: "回答 \($0)") }.joined()))
         let report = try js("""
         (() => {
+          const list=document.getElementById('chatgpt-swift-conversation-navigator-list');
           const buttons=[...document.querySelectorAll('#chatgpt-swift-conversation-navigator button')];
           const rects=buttons.map(button=>button.getBoundingClientRect());
           return {...window.__chatgptSwiftConversationNavigator.diagnose(),
-            lastBottom:rects[rects.length-1].bottom,
+            listBottom:list.getBoundingClientRect().bottom,
+            minHeight:Math.min(...rects.map(r=>r.height)),
             composerTop:document.querySelector('form').getBoundingClientRect().top,
             gaps:rects.slice(1).map((rect,index)=>rect.top-rects[index].bottom)};
         })()
         """)
         XCTAssertEqual(report["count"] as? Int, 60)
         XCTAssertEqual(report["distinctPositions"] as? Int, 60)
-        XCTAssertLessThanOrEqual(try XCTUnwrap(report["lastBottom"] as? Double), try XCTUnwrap(report["composerTop"] as? Double))
+        XCTAssertLessThanOrEqual(try XCTUnwrap(report["listBottom"] as? Double), try XCTUnwrap(report["composerTop"] as? Double))
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(report["minHeight"] as? Double), 12)
         for gap in try XCTUnwrap(report["gaps"] as? [Double]) { XCTAssertGreaterThanOrEqual(gap, -0.1) }
+    }
+
+    func testDisablingNavigatorHidesRailAndReEnablingRestoresIt() throws {
+        load(Self.page(Self.turn("第一个问题", answer: "回答") + Self.turn("第二个问题", answer: "回答")))
+        let initial = try js("window.__chatgptSwiftConversationNavigator.diagnose()")
+        XCTAssertEqual(initial["visible"] as? Bool, true)
+        _ = try js("(() => { window.__chatgptSwiftConversationNavigator.setEnabled(false); return {}; })()")
+        settle(0.2)
+        let disabled = try js("window.__chatgptSwiftConversationNavigator.diagnose()")
+        XCTAssertEqual(disabled["visible"] as? Bool, false)
+        XCTAssertEqual(disabled["enabled"] as? Bool, false)
+        _ = try js("(() => { window.__chatgptSwiftConversationNavigator.setEnabled(true); return {}; })()")
+        settle(0.3)
+        let reenabled = try js("window.__chatgptSwiftConversationNavigator.diagnose()")
+        XCTAssertEqual(reenabled["visible"] as? Bool, true)
+        XCTAssertEqual(reenabled["enabled"] as? Bool, true)
     }
 
     func testTableExpandInteractionDismissesDirectoryPreviewAndKeepsPageOverlayAboveRail() throws {

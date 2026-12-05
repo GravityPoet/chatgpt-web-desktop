@@ -83,6 +83,11 @@ final class DeviceWebCryptoTests: XCTestCase {
         XCTAssertEqual(ProfileStore.loadProfiles().map(\.id), [original.id]); XCTAssertEqual(ProfileStore.startupProfileID(), first.id)
         let second = try ProfileStore.createProtectedProfile(named: "Second fixture")
         let third = try ProfileStore.createProtectedProfile(named: "Third fixture")
+        defer {
+            ProfileStore.removeAllMetadata(for: original.id)
+            ProfileStore.removeAllMetadata(for: second.id)
+            ProfileStore.removeAllMetadata(for: third.id)
+        }
         XCTAssertEqual(Set(ProfileStore.loadProfiles().map(\.id)), Set([original.id, second.id, third.id]))
         XCTAssertNotNil(second.deviceWebCrypto); XCTAssertNotNil(third.deviceWebCrypto)
         XCTAssertNotEqual(second.deviceWebCrypto, first.deviceWebCrypto); XCTAssertNotEqual(second.deviceWebCrypto, third.deviceWebCrypto)

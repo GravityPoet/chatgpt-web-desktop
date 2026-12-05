@@ -180,7 +180,7 @@ final class ToolbarLayoutTests: XCTestCase {
         controller.profileButton?.title = String(repeating: "long-account-name", count: 4) + "@example.com  ▾"
         controller.window.makeKeyAndOrderFront(nil)
         let navigationItems = toolbar.items.filter(\.isNavigational)
-        for width in [900, 1038, 1280] {
+        for width in [680, 900, 1038, 1280] {
             controller.window.setContentSize(NSSize(width: width, height: 680))
             for (message, progress, quiet) in [("chatgpt.com", false, true), ("加载中 99%", true, false),
                 ("网络已断开", false, false), ("正在完成人机验证…", false, false)] {
@@ -214,6 +214,7 @@ final class ToolbarLayoutTests: XCTestCase {
                     $0.action == NSSelectorFromString("goBack:") || $0.action == NSSelectorFromString("goForward:") || $0.action == NSSelectorFromString("reload:")
                 }
                 XCTAssertEqual(navButtons.count, 3)
+                XCTAssertFalse(navView.isAccessibilityElement(), "Navigation stack must allow VoiceOver to traverse its child buttons")
                 XCTAssertFalse(navView.hasAmbiguousLayout)
                 XCTAssertEqual(navView.bounds.width, 104, accuracy: 0.5)
                 // macOS 15's titlebar coordinate space can extend the trailing toolbar item

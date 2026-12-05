@@ -44,6 +44,7 @@ final class DownloadCenter {
     private(set) var records: [DownloadRecord]
     private var changeScheduled = false
     private var retryActions: [UUID: () -> Void] = [:]
+    private var cancelActions: [UUID: () -> Void] = [:]
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -72,7 +73,14 @@ final class DownloadCenter {
     }
 
     @discardableResult
-    func begin(filename: String, profileID: String = "default", isPrivate: Bool = false, expectedBytes: Int64? = nil, retry: (() -> Void)? = nil) -> UUID {
+    func begin(
+        filename: String,
+        profileID: String = "default",
+        isPrivate: Bool = false,
+        expectedBytes: Int64? = nil,
+        retry: (() -> Void)? = nil,
+        cancel: (() -> Void)? = nil
+    ) -> UUID {
         let id = UUID()
         let record = DownloadRecord(
             id: id,
@@ -89,8 +97,9 @@ final class DownloadCenter {
         )
         records.insert(record, at: 0)
         retryActions[id] = retry
+        cancelActions[id] = cancel
         trimAndPersist()
-        postChange()
+        postChange(immediate: true)
         return id
     }
 
@@ -98,7 +107,7 @@ final class DownloadCenter {
         guard let index = records.firstIndex(where: { $0.id == id }), records[index].state == .downloading else { return }
         records[index].receivedBytes = max(0, receivedBytes)
         if let expectedBytes { records[index].expectedBytes = max(0, expectedBytes) }
-        postChange()
+        postChange(immediate: false)
     }
 
     func complete(id: UUID, url: URL) {
@@ -106,11 +115,16 @@ final class DownloadCenter {
         records[index].state = .completed
         records[index].path = url.path
         records[index].filename = url.lastPathComponent
+        if let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value, size > 0 {
+            records[index].receivedBytes = size
+            records[index].expectedBytes = size
+        }
         records[index].completedAt = Date()
         records[index].errorMessage = nil
         retryActions.removeValue(forKey: id)
+        cancelActions.removeValue(forKey: id)
         trimAndPersist()
-        postChange()
+        postChange(immediate: true)
         if autoOpenFinder { NSWorkspace.shared.activateFileViewerSelecting([url]) }
     }
 
@@ -120,17 +134,20 @@ final class DownloadCenter {
         records[index].completedAt = Date()
         records[index].errorMessage = message
         retryActions[id] = resume
+        cancelActions.removeValue(forKey: id)
         trimAndPersist()
-        postChange()
+        postChange(immediate: true)
     }
 
     func cancel(id: UUID) {
         guard let index = records.firstIndex(where: { $0.id == id }) else { return }
+        let cancelAction = cancelActions.removeValue(forKey: id)
         records[index].state = .canceled
         records[index].completedAt = Date()
         retryActions.removeValue(forKey: id)
         trimAndPersist()
-        postChange()
+        postChange(immediate: true)
+        cancelAction?()
     }
 
     @discardableResult
@@ -142,7 +159,7 @@ final class DownloadCenter {
         records[index].completedAt = nil
         records[index].errorMessage = nil
         trimAndPersist()
-        postChange()
+        postChange(immediate: true)
         action()
         return true
     }
@@ -150,17 +167,21 @@ final class DownloadCenter {
     func clearFinished(profileID: String) {
         records.removeAll { $0.profileID == profileID && $0.state != .downloading }
         trimAndPersist()
-        postChange()
+        postChange(immediate: true)
     }
 
     func canRetry(id: UUID) -> Bool { retryActions[id] != nil }
 
+    func canCancel(id: UUID) -> Bool { cancelActions[id] != nil }
+
     func setRetry(id: UUID, action: @escaping () -> Void) { retryActions[id] = action }
+
+    func setCancel(id: UUID, action: @escaping () -> Void) { cancelActions[id] = action }
 
     func forget(profileID: String) {
         records.removeAll { $0.profileID == profileID }
         trimAndPersist()
-        postChange()
+        postChange(immediate: true)
     }
 
     private func trimAndPersist() {
@@ -168,6 +189,7 @@ final class DownloadCenter {
         records.removeAll { $0.state != .downloading && !finished.contains($0.id) }
         let remaining = Set(records.map(\.id))
         retryActions = retryActions.filter { remaining.contains($0.key) }
+        cancelActions = cancelActions.filter { remaining.contains($0.key) }
         if let data = try? JSONEncoder().encode(Array(records.filter { !$0.isPrivate }.prefix(Self.maximumHistoryCount))) {
             defaults.set(data, forKey: Self.recordsKey)
         }
@@ -177,14 +199,20 @@ final class DownloadCenter {
         guard let index = records.firstIndex(where: { $0.id == id }) else { return }
         records[index].filename = filename
         trimAndPersist()
-        postChange()
+        postChange(immediate: true)
     }
 
-    private func postChange() {
+    private func postChange(immediate: Bool) {
+        if immediate {
+            changeScheduled = false
+            NotificationCenter.default.post(name: .chatGPTSwiftDownloadCenterDidChange, object: self)
+            return
+        }
         guard !changeScheduled else { return }
         changeScheduled = true
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
             guard let self else { return }
+            guard self.changeScheduled else { return }
             self.changeScheduled = false
             NotificationCenter.default.post(name: .chatGPTSwiftDownloadCenterDidChange, object: self)
         }

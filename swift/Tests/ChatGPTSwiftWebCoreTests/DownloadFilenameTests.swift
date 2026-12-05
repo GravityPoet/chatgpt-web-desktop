@@ -6,6 +6,14 @@ final class DownloadFilenameTests: XCTestCase {
     func testSanitizeRemovesPathSeparatorsAndFallsBackForEmptyNames() {
         XCTAssertEqual(DownloadFilename.sanitize(" report/image:1.png "), "report-image-1.png")
         XCTAssertEqual(DownloadFilename.sanitize("\n\t"), "chatgpt-download")
+        XCTAssertEqual(DownloadFilename.sanitize("foo\u{0000}bar\nbaz.png"), "foobarbaz.png")
+        XCTAssertEqual(DownloadFilename.sanitize(".."), "chatgpt-download")
+        XCTAssertEqual(DownloadFilename.sanitize("..."), "chatgpt-download")
+        XCTAssertEqual(DownloadFilename.sanitize(".hidden.txt"), "hidden.txt")
+        let longCJK = String(repeating: "图", count: 120) + ".png"
+        let clamped = DownloadFilename.sanitize(longCJK)
+        XCTAssertLessThanOrEqual(clamped.utf8.count, DownloadFilename.maxFilenameUTF8Bytes)
+        XCTAssertTrue(clamped.hasSuffix(".png"))
     }
 
     func testUniqueDownloadURLAddsSuffixBeforeExtension() throws {

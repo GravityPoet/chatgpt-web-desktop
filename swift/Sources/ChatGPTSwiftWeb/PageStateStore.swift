@@ -8,8 +8,19 @@ struct ProfilePageState: Codable, Equatable {
 
     var url: URL? {
         guard BrowserWindowController.validDraftPath(path), !path.hasPrefix("//"),
-              path == "/" || path.hasPrefix("/c/") || path.hasPrefix("/g/") || path.hasPrefix("/projects") else { return nil }
+              Self.isRestorablePath(path) else { return nil }
         return URL(string: "https://chatgpt.com" + path)
+    }
+
+    private static func isRestorablePath(_ path: String) -> Bool {
+        if path == "/" { return true }
+        let allowedPrefixes = ["/c/", "/g/", "/projects", "/gpts", "/library", "/work", "/images", "/codex"]
+        return allowedPrefixes.contains { prefix in
+            if prefix.hasSuffix("/") {
+                return path.hasPrefix(prefix)
+            }
+            return path == prefix || path.hasPrefix(prefix + "/")
+        }
     }
 }
 

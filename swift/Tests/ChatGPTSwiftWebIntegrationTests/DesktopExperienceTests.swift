@@ -195,6 +195,28 @@ final class DesktopExperienceTests: XCTestCase {
         XCTAssertTrue(recorder.performKeyEquivalent(with: key))
         XCTAssertEqual(captured?.keyCode, 40)
         XCTAssertEqual(captured?.label, "⌥⌘K")
+        // Reserved system shortcuts and control characters must be rejected.
+        XCTAssertFalse(QuickWindowShortcut(keyCode: 12, modifiers: NSEvent.ModifierFlags.command.rawValue, character: "Q").isValid)
+        XCTAssertFalse(QuickWindowShortcut(keyCode: 13, modifiers: NSEvent.ModifierFlags.command.rawValue, character: "W").isValid)
+        XCTAssertFalse(QuickWindowShortcut(keyCode: 49, modifiers: NSEvent.ModifierFlags.command.rawValue, character: "空格").isValid)
+        XCTAssertFalse(QuickWindowShortcut(keyCode: 40, modifiers: NSEvent.ModifierFlags.command.rawValue, character: "\u{0001}").isValid)
+    }
+
+    func testPageStateAcceptsModernChatGPTRoutesAndCancelHookTriggersOnDownloadCenter() throws {
+        for path in ["/work", "/gpts", "/gpts/editor", "/library", "/images", "/codex"] {
+            XCTAssertNotNil(ProfilePageState(path: path).url, "Expected \(path) to be restorable")
+        }
+        let suite = "ChatGPTSwiftWeb.DownloadCancelTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let center = DownloadCenter(defaults: defaults)
+        var cancelled = false
+        let id = center.begin(filename: "cancel.bin", profileID: "a", cancel: { cancelled = true })
+        XCTAssertTrue(center.canCancel(id: id))
+        center.cancel(id: id)
+        XCTAssertTrue(cancelled)
+        XCTAssertEqual(center.records.first?.state, .canceled)
+        XCTAssertFalse(center.canCancel(id: id))
     }
 
     func testDownloadWindowRetainsFocusedControlsAcrossProgressUpdates() throws {

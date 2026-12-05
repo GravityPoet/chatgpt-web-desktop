@@ -9,7 +9,7 @@ extension BrowserWindowController {
       if (challenge() || window.__chatgptSwiftCompletionObserverInstalled) return;
       window.__chatgptSwiftCompletionObserverInstalled = true;
 
-      const selector = '[aria-busy="true"],[data-testid*="stop" i],button[aria-label*="stop" i],button[aria-label*="停止"],[role="button"][aria-label*="stop" i],[role="button"][aria-label*="停止"]';
+      const selector = 'main [aria-busy="true"],[role="main"] [aria-busy="true"],[data-testid*="stop" i],button[aria-label*="stop" i],button[aria-label*="停止"],[role="button"][aria-label*="stop" i],[role="button"][aria-label*="停止"]';
       const controls = new Set(document.querySelectorAll(selector));
       let timer = 0, lastBusy = null;
       const include = node => {

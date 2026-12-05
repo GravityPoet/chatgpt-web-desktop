@@ -6,33 +6,18 @@ extension BrowserWindowController {
     func refreshDraftDiagnostics() {
         guard !isDisposing, Self.canInjectPromptContent(into: webView.url) else { return }
         // Inspect capture availability only; never include the draft or other page content.
-        webView.evaluateJavaScript(#"""
-        (() => {
-          const e=document.querySelector('[contenteditable="true"][aria-label*="Work" i],[role="textbox"][contenteditable="true"]');
-          const b=[...document.querySelectorAll('button')].find(n=>/模型|model/i.test(n.getAttribute('aria-label') || '') && n.offsetWidth>0);
-          const key=n => n.tagName+'.'+(n.getAttribute('class') || '').slice(0,370);
-          const rect=n=>Array.from(['x','y','width','height'],k=>Math.round(n.getBoundingClientRect()[k]));
-          const data=n=>{
-            const s=getComputedStyle(n), props=['display','visibility','opacity','content-visibility','contain','container-type','position','z-index','position-visibility','position-anchor','overflow','clip','clip-path','mask-image','mask-size','filter','backdrop-filter','transform','scale','translate','perspective','backface-visibility','animation-name','animation-fill-mode','view-transition-name','will-change','isolation','mix-blend-mode','pointer-events'];
-            return [key(n),rect(n),Object.fromEntries(props.map(p=>[p,s.getPropertyValue(p)]).filter(([p,v])=> v && !['auto','visible','none','1','normal','static','no-clip'].includes(v)))];
-          };
-          const ancestor=n=>{let list=[];for(;n;n=n.parentElement)list.push(data(n));return list};
-          const hits=n=>{if(!n)return [];const r=n.getBoundingClientRect();return document.elementsFromPoint(r.x+r.width/2,r.y+r.height/2).slice(0,9).map(data)};
-          return {paintReport:JSON.stringify({editor:ancestor(e),buttons:ancestor(b),hits:hits(b),editorHits:hits(e),
-            animations:document.getAnimations().filter(a=>e&&a.effect?.target?.contains?.(e)).map(a=>[key(a.effect.target),a.animationName||'',a.playState,a.currentTime]),
-            editorEmpty:e ? !e.textContent.trim():null}),
-            ...window.__chatgptSwiftDraftUI?.diagnostics()};
-        })()
-        """#) { [weak self] result, error in
+        webView.evaluateJavaScript("window.__chatgptSwiftDraftUI?.diagnostics() ?? null") { [weak self] result, error in
             guard let self, !self.isDisposing else { return }
             guard error == nil, let values = result as? [String: Any] else {
                 self.draftCaptureDiagnostics = "页面捕获状态不可用"
+                NotificationCenter.default.post(name: .chatGPTSwiftDiagnosticsDidRefresh, object: self)
                 return
             }
             self.draftCaptureDiagnostics = values.keys.sorted().compactMap { key in
-                guard let value=values[key], !(value is [Any]), !(value is [String:Any]) else { return nil }
+                guard let value = values[key], !(value is [Any]), !(value is [String: Any]) else { return nil }
                 return "\(key)=\(value)"
             }.joined(separator: ", ")
+            NotificationCenter.default.post(name: .chatGPTSwiftDiagnosticsDidRefresh, object: self)
         }
     }
 

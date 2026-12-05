@@ -281,19 +281,55 @@ final class DownloadIntegrationTests: XCTestCase {
         assertLoadError(result, equals: .unsupportedMIMEType("image/svg+xml"))
     }
 
+    func testRemoteImageLoaderAllowsProxyFakeIPForTrustedOpenAIHostButBlocksUntrustedAndLoopback() throws {
+        let trustedURL = URL(string: "https://files.oaiusercontent.com/valid")!
+        let fakeIPResult = try loadRemoteImage(
+            sourceURL: trustedURL,
+            hostResolver: { _ in ["198.18.0.42"] }
+        )
+        guard case let .success(remoteImage) = fakeIPResult else {
+            return XCTFail("Expected Fake-IP resolution for trusted host to succeed, got \(fakeIPResult)")
+        }
+        try? FileManager.default.removeItem(at: remoteImage.fileURL)
+
+        let loopbackOnTrusted = try loadRemoteImage(
+            sourceURL: trustedURL,
+            hostResolver: { _ in ["127.0.0.1"] }
+        )
+        assertLoadError(loopbackOnTrusted, equals: .blockedAddress)
+
+        let fakeIPOnUntrusted = try loadRemoteImage(
+            sourceURL: URL(string: "https://remote-image.test/valid")!,
+            hostResolver: { _ in ["198.18.0.42"] }
+        )
+        assertLoadError(fakeIPOnUntrusted, equals: .blockedAddress)
+
+        let proxyDNSFallback = try loadRemoteImage(
+            sourceURL: trustedURL,
+            hostResolver: { _ in throw RemoteImageLoadError.dnsResolutionFailed },
+            systemProxyEnabled: { true }
+        )
+        guard case let .success(proxyImage) = proxyDNSFallback else {
+            return XCTFail("Expected system proxy fallback for trusted host to succeed, got \(proxyDNSFallback)")
+        }
+        try? FileManager.default.removeItem(at: proxyImage.fileURL)
+    }
+
     private func loadRemoteImage(
         path: String,
         maximumBytes: Int = 64,
         configuration: URLSessionConfiguration? = nil,
         temporaryDirectory: URL? = nil,
-        hostResolver: @escaping RemoteImageHostResolver = { _ in ["93.184.216.34"] }
+        hostResolver: @escaping RemoteImageHostResolver = { _ in ["93.184.216.34"] },
+        systemProxyEnabled: @escaping @Sendable () -> Bool = { false }
     ) throws -> Result<RemoteImageFile, Error> {
         try loadRemoteImage(
             sourceURL: URL(string: "https://remote-image.test\(path)")!,
             maximumBytes: maximumBytes,
             configuration: configuration,
             temporaryDirectory: temporaryDirectory,
-            hostResolver: hostResolver
+            hostResolver: hostResolver,
+            systemProxyEnabled: systemProxyEnabled
         )
     }
 
@@ -302,7 +338,8 @@ final class DownloadIntegrationTests: XCTestCase {
         maximumBytes: Int = 64,
         configuration: URLSessionConfiguration? = nil,
         temporaryDirectory: URL? = nil,
-        hostResolver: @escaping RemoteImageHostResolver = { _ in ["93.184.216.34"] }
+        hostResolver: @escaping RemoteImageHostResolver = { _ in ["93.184.216.34"] },
+        systemProxyEnabled: @escaping @Sendable () -> Bool = { false }
     ) throws -> Result<RemoteImageFile, Error> {
         let completionExpectation = expectation(description: "remote image load \(sourceURL.absoluteString)")
         let resultBox = RemoteImageResultBox()
@@ -311,7 +348,8 @@ final class DownloadIntegrationTests: XCTestCase {
             maximumBytes: maximumBytes,
             configuration: configuration ?? testSessionConfiguration(),
             temporaryDirectory: temporaryDirectory ?? temporaryTestDirectory(),
-            hostResolver: hostResolver
+            hostResolver: hostResolver,
+            systemProxyEnabled: systemProxyEnabled
         ) { result in
             resultBox.store(result)
             completionExpectation.fulfill()
@@ -395,7 +433,7 @@ private final class RemoteImageTestURLProtocol: URLProtocol {
         guard let host = request.url?.host else {
             return false
         }
-        return host == "remote-image.test" || host == "private-redirect.test"
+        return host == "remote-image.test" || host == "private-redirect.test" || host == "files.oaiusercontent.com"
     }
 
     override class func canonicalRequest(for request: URLRequest) -> URLRequest {

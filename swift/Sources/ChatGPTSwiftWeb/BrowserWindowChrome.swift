@@ -253,7 +253,7 @@ extension BrowserWindowController {
                                   action: #selector(showDownloads(_:)))
             button.bezelStyle = .texturedRounded
             button.image = NSImage(systemSymbolName: "arrow.down.circle", accessibilityDescription: "下载中心")
-            button.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 18, weight: .medium)
+            button.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 15, weight: .medium)
             button.imagePosition = .imageOnly
             button.imageScaling = .scaleProportionallyDown
             button.translatesAutoresizingMaskIntoConstraints = false
@@ -472,7 +472,7 @@ extension BrowserWindowController {
             stack.widthAnchor.constraint(equalToConstant: 104),
             stack.heightAnchor.constraint(equalToConstant: 28)
         ])
-        stack.setAccessibilityElement(true)
+        stack.setAccessibilityElement(false)
         stack.setAccessibilityRole(.group)
         stack.setAccessibilityLabel("导航")
 

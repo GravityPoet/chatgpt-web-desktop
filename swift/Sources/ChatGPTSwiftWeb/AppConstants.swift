@@ -7,6 +7,7 @@ let chatGPTURL = URL(string: "https://chatgpt.com/")!
 let appBundleIdentifier = "local.chatgpt-web.swift"
 let releasePageURL = URL(string: "https://github.com/GravityPoet/chatgpt-web-desktop/releases")!
 let latestReleaseAPIURL = URL(string: "https://api.github.com/repos/GravityPoet/chatgpt-web-desktop/releases/latest")!
+let releasesAPIURL = URL(string: "https://api.github.com/repos/GravityPoet/chatgpt-web-desktop/releases?per_page=15")!
 let browserLogger = Logger(subsystem: appBundleIdentifier, category: "Browser")
 let mainFrameDefaultsKey = "ChatGPTSwiftWeb.MainWindowFrame"
 let webZoomDefaultsKey = "ChatGPTSwiftWeb.WebViewZoom"

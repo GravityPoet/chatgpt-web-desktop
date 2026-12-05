@@ -11,6 +11,9 @@ struct DeviceWebCryptoCredential: Codable, Equatable {
     let peerPublicKey: Data
 
     static func create() throws -> Self {
+        guard SecureEnclave.isAvailable else {
+            throw DeviceWebCryptoError.secureEnclaveUnavailable
+        }
         let context = LAContext()
         context.interactionNotAllowed = true
         let key = try SecureEnclave.P256.KeyAgreement.PrivateKey(authenticationContext: context)
@@ -19,6 +22,9 @@ struct DeviceWebCryptoCredential: Codable, Equatable {
     }
 
     func derive(for id: UUID) throws -> Data {
+        guard SecureEnclave.isAvailable else {
+            throw DeviceWebCryptoError.secureEnclaveUnavailable
+        }
         let context = LAContext()
         context.interactionNotAllowed = true
         let key = try SecureEnclave.P256.KeyAgreement.PrivateKey(dataRepresentation: enclaveRepresentation,
@@ -31,9 +37,17 @@ struct DeviceWebCryptoCredential: Codable, Equatable {
     }
 }
 
-enum DeviceWebCryptoError: LocalizedError {
+enum DeviceWebCryptoError: LocalizedError, Equatable {
     case unavailable
-    var errorDescription: String? { "无法打开本机保护空间。原数据已保留；请在原 Mac 解锁后重试，或在账号空间菜单切换空间。" }
+    case secureEnclaveUnavailable
+    var errorDescription: String? {
+        switch self {
+        case .unavailable:
+            return "无法打开本机保护空间。原数据已保留；请在原 Mac 解锁后重试，或在账号空间菜单切换空间。"
+        case .secureEnclaveUnavailable:
+            return "当前设备不支持或未启用安全隔区（Secure Enclave），无法创建或解锁本机保护空间。你可以先使用无痕窗口继续浏览。"
+        }
+    }
 }
 
 /// macOS WebKit asks its data-store delegate before consulting the legacy file keychain.

@@ -1,5 +1,9 @@
 import AppKit
 
+extension Notification.Name {
+    static let chatGPTSwiftDiagnosticsDidRefresh = Notification.Name("ChatGPTSwift.DiagnosticsDidRefresh")
+}
+
 struct AppDiagnosticsState {
     let generatedAt: String
     let report: String
@@ -23,6 +27,8 @@ final class DiagnosticsWindowController: NSWindowController {
     private let generatedLabel = NSTextField(labelWithString: "")
     private let cloudflareSummaryLabel = NSTextField(wrappingLabelWithString: "")
     private let textView = NSTextView()
+    private let copyButton = NSButton(title: "复制诊断信息", target: nil, action: nil)
+    private var copyFeedbackWorkItem: DispatchWorkItem?
 
     init(state: AppDiagnosticsState, callbacks: AppDiagnosticsCallbacks) {
         self.state = state
@@ -92,7 +98,8 @@ final class DiagnosticsWindowController: NSWindowController {
         let refreshButton = NSButton(title: "刷新", target: self, action: #selector(refreshReport(_:)))
         refreshButton.bezelStyle = .rounded
 
-        let copyButton = NSButton(title: "复制诊断信息", target: self, action: #selector(copyReport(_:)))
+        copyButton.target = self
+        copyButton.action = #selector(copyReport(_:))
         copyButton.bezelStyle = .rounded
 
         let exportButton = NSButton(title: "导出诊断包…", target: self, action: #selector(exportPackage(_:)))
@@ -165,7 +172,7 @@ final class DiagnosticsWindowController: NSWindowController {
             cloudflareStack.topAnchor.constraint(equalTo: cloudflareCard.topAnchor),
             cloudflareStack.bottomAnchor.constraint(equalTo: cloudflareCard.bottomAnchor),
             scrollView.widthAnchor.constraint(equalTo: root.widthAnchor, constant: -40),
-            scrollView.heightAnchor.constraint(greaterThanOrEqualToConstant: 360)
+            scrollView.heightAnchor.constraint(greaterThanOrEqualToConstant: 220)
         ])
     }
 
@@ -176,6 +183,13 @@ final class DiagnosticsWindowController: NSWindowController {
     @objc private func copyReport(_ sender: Any?) {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(state.report, forType: .string)
+        copyFeedbackWorkItem?.cancel()
+        copyButton.title = "已复制"
+        let work = DispatchWorkItem { [weak self] in
+            self?.copyButton.title = "复制诊断信息"
+        }
+        copyFeedbackWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: work)
     }
 
     @objc private func exportPackage(_ sender: Any?) {

@@ -12,7 +12,7 @@ let package = Package(
         .executable(name: "ChatGPTSwiftWeb", targets: ["ChatGPTSwiftWeb"]),
     ],
     dependencies: [
-        .package(url: "https://github.com/sparkle-project/Sparkle", from: "2.9.6"),
+        .package(url: "https://github.com/sparkle-project/Sparkle", from: "2.10.1"),
     ],
     targets: [
         .target(

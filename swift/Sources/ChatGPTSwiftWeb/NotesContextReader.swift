@@ -71,8 +71,8 @@ enum NotesContextReader {
     private static let blockHTMLTags: Set<String> = [
         "address", "article", "aside", "blockquote", "br", "div", "dl", "dt", "dd", "fieldset",
         "figcaption", "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "header",
-        "hr", "li", "main", "nav", "ol", "p", "pre", "section", "table", "tbody", "td", "tfoot",
-        "th", "thead", "tr", "ul"
+        "hr", "li", "main", "nav", "ol", "p", "pre", "section", "table", "tbody", "tfoot",
+        "thead", "tr", "ul"
     ]
     private static let namedHTMLEntities: [String: String] = [
         "amp": "&",
@@ -197,6 +197,13 @@ enum NotesContextReader {
                 if let tag = parseTag(rawTag) {
                     if !tag.isClosing && !tag.isSelfClosing && ignoredHTMLTags.contains(tag.name) {
                         ignoredTag = tag.name
+                    } else if !tag.isClosing && tag.name == "li" {
+                        if !output.isEmpty && !output.hasSuffix("\n") {
+                            appendOutput("\n")
+                        }
+                        appendOutput("• ")
+                    } else if tag.isClosing && (tag.name == "td" || tag.name == "th") {
+                        appendOutput("\t")
                     } else if blockHTMLTags.contains(tag.name),
                               tag.isClosing || tag.name == "br" || tag.name == "hr" {
                         appendOutput("\n")

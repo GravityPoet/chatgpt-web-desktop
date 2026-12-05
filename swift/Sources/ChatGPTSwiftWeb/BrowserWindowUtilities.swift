@@ -2,15 +2,29 @@ import AppKit
 import ChatGPTSwiftWebCore
 
 extension BrowserWindowController {
-    func showToast(_ message: String, actionTitle: String? = nil, action: (() -> Void)? = nil, duration: TimeInterval = 5) {
+    func showToast(
+        _ message: String,
+        actionTitle: String? = nil,
+        action: (() -> Void)? = nil,
+        showsCopyButton: Bool = false,
+        duration: TimeInterval = 5
+    ) {
         guard !isDisposing else { return }
-        toastView.show(message: message, actionTitle: actionTitle, action: action, duration: duration)
+        toastView.show(
+            message: message,
+            actionTitle: actionTitle,
+            action: action,
+            showsCopyButton: showsCopyButton,
+            duration: duration
+        )
     }
 
     @objc func showDownloads(_ sender: Any?) {
         if downloadWindowController == nil {
             downloadWindowController = DownloadCenterWindowController(center: .shared, profileID: downloadScope)
             downloadWindowController?.window?.center()
+        } else {
+            downloadWindowController?.updateProfileID(downloadScope)
         }
         downloadWindowController?.render()
         downloadWindowController?.showWindow(sender)
@@ -129,9 +143,15 @@ extension BrowserWindowController {
             menu.addItem(item)
         }
         menu.addItem(.separator())
-        let manage = NSMenuItem(title: "账号空间管理在“文件”菜单中", action: nil, keyEquivalent: "")
-        manage.isEnabled = false
-        menu.addItem(manage)
+        let createSpace = NSMenuItem(title: "新建账号空间…", action: #selector(AppDelegate.createProfileAction(_:)), keyEquivalent: "")
+        createSpace.target = NSApp.delegate
+        menu.addItem(createSpace)
+        let incognito = NSMenuItem(title: "新建无痕窗口", action: #selector(AppDelegate.newIncognitoWindowAction(_:)), keyEquivalent: "")
+        incognito.target = NSApp.delegate
+        menu.addItem(incognito)
+        let settings = NSMenuItem(title: "设置…", action: #selector(AppDelegate.openAppSettingsAction(_:)), keyEquivalent: "")
+        settings.target = NSApp.delegate
+        menu.addItem(settings)
         if let button = profileButton, button.window != nil {
             menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.height + 4), in: button)
         } else {

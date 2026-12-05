@@ -21,14 +21,45 @@ public enum DownloadFilename {
         return candidate
     }
 
+    public static let maxFilenameUTF8Bytes = 240
+
     public static func sanitize(_ filename: String) -> String {
-        let cleaned = filename
+        let scalars = filename.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) }
+        var cleaned = String(String.UnicodeScalarView(scalars))
             .replacingOccurrences(of: "/", with: "-")
             .replacingOccurrences(of: "\\", with: "-")
             .replacingOccurrences(of: ":", with: "-")
-            .trimmingCharacters(in: CharacterSet.controlCharacters)
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        return cleaned.isEmpty ? "chatgpt-download" : cleaned
+        while cleaned.hasPrefix(".") {
+            cleaned.removeFirst()
+        }
+        cleaned = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleaned.isEmpty || cleaned == "." || cleaned == ".." {
+            return "chatgpt-download"
+        }
+        return clampUTF8Bytes(cleaned, limit: maxFilenameUTF8Bytes)
+    }
+
+    private static func clampUTF8Bytes(_ filename: String, limit: Int) -> String {
+        guard filename.utf8.count > limit else {
+            return filename
+        }
+        let ext = URL(fileURLWithPath: filename).pathExtension
+        let stem = URL(fileURLWithPath: filename).deletingPathExtension().lastPathComponent
+        let suffix = ext.isEmpty || ext.utf8.count > 24 ? "" : ".\(ext)"
+        let stemBudget = max(1, limit - suffix.utf8.count)
+        var truncatedStem = ""
+        var usedBytes = 0
+        for character in stem {
+            let charBytes = String(character).utf8.count
+            if usedBytes + charBytes > stemBudget {
+                break
+            }
+            truncatedStem.append(character)
+            usedBytes += charBytes
+        }
+        let result = (truncatedStem.isEmpty ? "chatgpt-download" : truncatedStem) + suffix
+        return result.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "chatgpt-download" : result
     }
 
     public static func remoteImageFilename(suggestedFilename: String?, sourceURL: URL, mimeType: String?) -> String {
