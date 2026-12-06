@@ -52,11 +52,11 @@ flowchart LR
 | **体积与内核** | **~2.0 MB DMG**（原生 Swift + AppKit + WKWebView） | 寄生在多标签浏览器进程中 | Electron 动辄 150 MB+ / 官方 App 限 macOS 14+ |
 | **模型与思考控制** | **直用网页端完整控制**，独立窗口不迷路 | 网页控制全，但淹没在海量标签页 | 可见控制项可能与网页端不同 |
 | **系统兼容门槛** | **macOS 12.0+ Apple Silicon（`arm64`）** | 依赖浏览器版本 | 官方 App 要求 macOS 14+ Sonoma |
-| **账号与 Cookie 隔离** | **独立 WebKit 数据空间**（macOS 14+ 多账号隔离；macOS 15+ 安全隔区保护空间†） | 与日常网页混用 Cookie 与追踪 | 单账号或与系统高度耦合 |
-| **原生桌面效率** | **Apple Notes 导入（`⌘⌥N`）**、**对话问题导航**、**后台完成通知**、**快速窗口**、**页内查找（`⌘F`）**† | 手动复制粘贴、来回切页盯进度 | 缺少备忘录联动与长对话索引 |
-| **下载与草稿保护** | **下载中心** + 即时图片右键菜单（兼容代理 / Fake-IP）+ 本机草稿恢复† | 普通下载；意外刷新丢长草稿 | WebView 下 `blob:`/`data:` 下载常失败 |
+| **账号与 Cookie 隔离** | **独立 WebKit 数据空间**（macOS 14+ 多账号隔离；macOS 15+ 安全隔区保护空间） | 与日常网页混用 Cookie 与追踪 | 单账号或与系统高度耦合 |
+| **原生桌面效率** | **Apple Notes 导入（`⌘⌥N`）**、**对话问题导航**、**后台完成通知**、**快速窗口**、**页内查找（`⌘F`）** | 手动复制粘贴、来回切页盯进度 | 缺少备忘录联动与长对话索引 |
+| **下载与草稿保护** | **下载中心** + 即时图片右键菜单（兼容代理 / Fake-IP）+ 本机草稿恢复 | 普通下载；意外刷新丢长草稿 | WebView 下 `blob:`/`data:` 下载常失败 |
 
-*带 † 标注的增强特性（原生页内查找栏 `⌘F`、macOS 15+ 安全隔区设备保护空间、`0600` 私有草稿文件且排除临时聊天）已合并至 `main` 分支（`v0.2.12`），可直接源码构建体验，并将在下个 DMG 版本发布；当前可下载的 `v0.2.11` DMG 已包含 ~2 MB 原生壳、备忘录联动、快速窗口、问题导航、下载中心、macOS 14+ 多账号隔离与后台完成通知。*
+**v0.2.12** 已正式包含原生页内查找栏（`⌘F`）、macOS 15+ 安全隔区设备保护空间，以及排除临时聊天的 `0600` 私有草稿文件。同时保留约 2 MB 原生壳、备忘录联动、快速窗口、问题导航、下载中心、macOS 14+ 多账号隔离与后台完成通知。
 
 **什么时候不适合选它：**
 - 你目前需要 **Intel Mac（`x86_64`）** 或 **开箱即用的 Windows / Linux 安装包**（当前公开发布渠道仅含 Apple Silicon `arm64` macOS；Tauri 的 Windows/Linux 路径尚未完成目标环境验收）。
@@ -71,13 +71,13 @@ flowchart LR
 2. **上下文一键进、文件图片稳稳出，顺手到像系统自带。**
    按下 **`⌘⌥N`** 直接提取 **Apple Notes 备忘录** 当前选中项的标题与完整正文，带清晰边界填入输入框（绝不误发）。内置 **下载中心** 统一管理常规文件与图片下载（支持打开、Finder 定位、取消、重试），右键图片菜单零延迟弹出，在 Clash/Mihomo 等 Fake-IP 与系统代理环境下同样稳定可用。
 3. **独立隐私边界，代码全开源可审计。**
-   登录态与 Safari、Chrome 完全隔离在独立 `WKWebsiteDataStore` 中，自动设置 OpenAI 官方偏好拒绝非必要追踪 Cookie，默认只直连 `chatgpt.com`，**不经过任何第三方中转或统计服务器**。`main`（`v0.2.12`）进一步将未发送草稿隔离存放在 `0600` 私有文件中（临时聊天与无痕窗口绝不落盘），并在 macOS 15+ 提供安全隔区保护空间。
+   登录态与 Safari、Chrome 完全隔离在独立 `WKWebsiteDataStore` 中，自动设置 OpenAI 官方偏好拒绝非必要追踪 Cookie，默认只直连 `chatgpt.com`，**不经过任何第三方中转或统计服务器**。`v0.2.12` 进一步将未发送草稿隔离存放在 `0600` 私有文件中（临时聊天与无痕窗口绝不落盘），并在 macOS 15+ 提供安全隔区保护空间。
 
 ---
 
 ## 60 秒极简上手
 
-> **前置要求：** Apple Silicon（`arm64`）Mac、macOS 12.0+（多账号隔离需 macOS 14+，安全隔区保护空间需 macOS 15+ 且位于 `main`），以及有效的 ChatGPT 账号。
+> **前置要求：** Apple Silicon（`arm64`）Mac、macOS 12.0+（多账号隔离需 macOS 14+，安全隔区保护空间需 macOS 15+），以及有效的 ChatGPT 账号。
 
 ### 方式一：直接下载 ~2 MB DMG（最快，3 步搞定）
 
@@ -87,7 +87,7 @@ flowchart LR
 
 **首次打开提示处理：** GitHub 公开包采用自签名、未经 Apple 公证。如 macOS 提示“无法验证开发者”，前往 **系统设置 → 隐私与安全性** 点击 **仍要打开** 即可。
 
-### 方式二：从源码一键安装最新 `main`（`v0.2.12` 预览）
+### 方式二：从源码一键安装
 
 需本机已安装 Apple Silicon macOS 的 Xcode Command Line Tools / Swift 5.9+ 工具链：
 
@@ -119,7 +119,7 @@ INSTALLED_APP=/Applications/ChatGPT Swift.app
 
 | 路线 | 技术栈 | 适用场景 | 当前交付状态 |
 |---|---|---|---|
-| **[`swift/`](./swift/README.md)** *（主力推荐）* | Swift + AppKit + WKWebView | Apple Silicon macOS 12+ 日常主力（~2.0 MB） | 已发 DMG（`v0.2.11`）+ 源码构建（`main` 为 `v0.2.12`） |
+| **[`swift/`](./swift/README.md)** *（主力推荐）* | Swift + AppKit + WKWebView | Apple Silicon macOS 12+ 日常主力（~2.0 MB） | 已发 DMG（`v0.2.12`）+ 源码构建 |
 | **[`tauri/`](./tauri/README.md)** | Rust + Tauri v2 | Rust 桌面替代方案（macOS 14+ 已打包；Win/Linux 实验阶段） | 已发 macOS `arm64` DMG（[`chatgpt-rust-v0.2.2`](https://github.com/GravityPoet/chatgpt-web-desktop/releases/tag/chatgpt-rust-v0.2.2)，约 4.5 MB） |
 | **[`cloak/`](./cloak/README.md)** | Rust + CloakBrowser 魔改 Chromium | 多账号隔离（独立指纹种子、按出口 IP 对齐时区、分账号代理） | 源码与本机 macOS 启动器（Cargo 清单标为 `UNLICENSED`） |
 
@@ -143,7 +143,7 @@ INSTALLED_APP=/Applications/ChatGPT Swift.app
 | 快捷键 | 功能 |
 |---|---|
 | `⌘⌥N` | 一键导入当前选中的 Apple Notes 备忘录标题与正文（绝不自动发送） |
-| `⌘F` / `⌘G` / `⇧⌘G` | 原生页内查找栏：查找、下一个、上一个（`Esc` 关闭；`main` / `v0.2.12`） |
+| `⌘F` / `⌘G` / `⇧⌘G` | 原生页内查找栏：查找、下一个、上一个（`Esc` 关闭） |
 | `⇧⌘空格` | 呼出/收起可选悬浮快速窗口（`Esc` 收起；可在设置中开关与重录） |
 | `⌘⌥I` | 快速聚焦 ChatGPT 输入框 |
 | `⇧⌘N` | 新建无痕窗口（草稿与下载记录均不落盘） |

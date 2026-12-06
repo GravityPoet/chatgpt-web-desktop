@@ -52,11 +52,11 @@ Browser tabs bury active ChatGPT sessions under dozens of unrelated tabs, mix co
 | **Footprint & Engine** | **~2.0 MB DMG** (Native Swift + AppKit + WKWebView) | Shared multi-tab browser process | 150 MB+ Electron wrappers / official macOS 14+ app |
 | **Web Model & Reasoning Controls** | **Direct ChatGPT Web controls** untouched in a dedicated window | Full web controls, lost in tab clutter | May differ from ChatGPT Web's visible controls |
 | **macOS Requirement** | **macOS 12.0+ Apple Silicon (`arm64`)** | Any supported browser | Official app requires macOS 14+ Sonoma |
-| **Account & Cookie Isolation** | **Dedicated WebKit store** (multi-space on macOS 14+; Secure Enclave spaces on macOS 15+†) | Shares cookies & tracking with daily browsing | Single account or OS-coupled session |
-| **Desktop Workflow** | **Apple Notes bridge (`⌘⌥N`)**, **Question Rail**, **Background Alerts**, **Quick Window**, **Native Find (`⌘F`)**† | Manual copy-paste and constant tab-switching | No Apple Notes context bridge or question rail |
-| **Downloads & Draft Safety** | **Download Center** + instant right-click image menu (proxy/Fake-IP friendly) + local draft recovery† | Standard browser; page reload drops unsent text | `blob:`/`data:` downloads often break in WebViews |
+| **Account & Cookie Isolation** | **Dedicated WebKit store** (multi-space on macOS 14+; Secure Enclave spaces on macOS 15+) | Shares cookies & tracking with daily browsing | Single account or OS-coupled session |
+| **Desktop Workflow** | **Apple Notes bridge (`⌘⌥N`)**, **Question Rail**, **Background Alerts**, **Quick Window**, **Native Find (`⌘F`)** | Manual copy-paste and constant tab-switching | No Apple Notes context bridge or question rail |
+| **Downloads & Draft Safety** | **Download Center** + instant right-click image menu (proxy/Fake-IP friendly) + local draft recovery | Standard browser; page reload drops unsent text | `blob:`/`data:` downloads often break in WebViews |
 
-*Items marked with † (Native Find Bar `⌘F`, macOS 15+ Secure Enclave device-protected spaces, and `0600` private draft files excluded from temporary chats) are live on `main` (`v0.2.12`) via source build and queued for the next DMG release; the downloadable `v0.2.11` DMG already includes the ~2 MB native shell, Apple Notes bridge, Quick Window, Question Rail, Download Center, multi-space isolation (macOS 14+), and Background Alerts.*
+**v0.2.12** ships the Native Find Bar (`⌘F`), macOS 15+ Secure Enclave-backed protected spaces, and `0600` private draft files excluded from temporary chats. It also includes the ~2 MB native shell, Apple Notes bridge, Quick Window, Question Rail, Download Center, multi-space isolation (macOS 14+), and Background Alerts.
 
 **When NOT to use this:**
 - You need an **Intel Mac (`x86_64`)** or a **ready-to-install Windows/Linux binary** today (published DMGs are Apple Silicon `arm64` macOS only; Windows/Linux Tauri builds are unverified).
@@ -71,13 +71,13 @@ Browser tabs bury active ChatGPT sessions under dozens of unrelated tabs, mix co
 2. **Pull context in and save files out at native macOS speed.**
    Press **`⌘⌥N`** to inject your currently selected **Apple Note** (title and full body, wrapped as clearly delimited reference context, never auto-sent). Grab generated files and images through the built-in **Download Center** (open, reveal in Finder, cancel, retry) and zero-delay right-click image actions that work reliably behind Clash/Mihomo Fake-IP and system proxies.
 3. **Keep sessions private, isolated, and fully auditable.**
-   Isolates ChatGPT cookies from Safari and Chrome in dedicated `WKWebsiteDataStore` spaces, pre-sets OpenAI's official consent preference to reject non-essential cookies, and connects directly to `chatgpt.com` with **zero analytics or relay servers**. On `main` (`v0.2.12`), unsent drafts are stored privately in `0600` Application Support files (never in temporary chat or incognito), and macOS 15+ adds Secure Enclave-backed protected spaces.
+   Isolates ChatGPT cookies from Safari and Chrome in dedicated `WKWebsiteDataStore` spaces, pre-sets OpenAI's official consent preference to reject non-essential cookies, and connects directly to `chatgpt.com` with **zero analytics or relay servers**. In `v0.2.12`, unsent drafts are stored privately in `0600` Application Support files (never in temporary chat or incognito), and macOS 15+ adds Secure Enclave-backed protected spaces.
 
 ---
 
 ## Quick Start
 
-> **Prerequisites:** Apple Silicon (`arm64`) Mac, macOS 12.0+ (macOS 14+ for multi-account spaces; macOS 15+ for Secure Enclave spaces on `main`), and an active ChatGPT account.
+> **Prerequisites:** Apple Silicon (`arm64`) Mac, macOS 12.0+ (macOS 14+ for multi-account spaces; macOS 15+ for Secure Enclave spaces), and an active ChatGPT account.
 
 ### Option 1: Direct Download (Fastest — 60 Seconds)
 
@@ -87,7 +87,7 @@ Browser tabs bury active ChatGPT sessions under dozens of unrelated tabs, mix co
 
 **First-launch tip:** Public GitHub builds are self-signed (not Apple-notarized). If macOS displays an unidentified-developer prompt, open **System Settings → Privacy & Security** and click **Open Anyway**.
 
-### Option 2: Build & Install Latest `main` (`v0.2.12`) from Source
+### Option 2: Build & Install from Source
 
 Requires Xcode Command Line Tools / Swift 5.9+ on Apple Silicon macOS:
 
@@ -119,7 +119,7 @@ INSTALLED_APP=/Applications/ChatGPT Swift.app
 
 | Edition | Stack | Best For | Current Packaging Status |
 |---|---|---|---|
-| **[`swift/`](./swift/README.md)** *(Recommended)* | Swift + AppKit + WKWebView | Daily Apple Silicon macOS 12+ driver (~2.0 MB) | Pre-built DMG (`v0.2.11`) + source build (`v0.2.12` on `main`) |
+| **[`swift/`](./swift/README.md)** *(Recommended)* | Swift + AppKit + WKWebView | Daily Apple Silicon macOS 12+ driver (~2.0 MB) | Pre-built DMG (`v0.2.12`) + source build |
 | **[`tauri/`](./tauri/README.md)** | Rust + Tauri v2 | Rust desktop alternative (macOS 14+ packaged; Win/Linux experimental) | Pre-built macOS `arm64` DMG ([`chatgpt-rust-v0.2.2`](https://github.com/GravityPoet/chatgpt-web-desktop/releases/tag/chatgpt-rust-v0.2.2), ~4.5 MB) |
 | **[`cloak/`](./cloak/README.md)** | Rust + CloakBrowser Chromium | Isolated multi-account launcher with per-account seeds, GeoIP timezone & proxies | Source & local macOS launcher (`UNLICENSED` in Cargo manifest) |
 
@@ -143,7 +143,7 @@ INSTALLED_APP=/Applications/ChatGPT Swift.app
 | Shortcut | Action |
 |---|---|
 | `⌘⌥N` | Insert currently selected Apple Note (title + body) into prompt box (never auto-sent) |
-| `⌘F` / `⌘G` / `⇧⌘G` | Native Find Bar: search, next match, previous match (`Esc` to close; `main` / `v0.2.12`) |
+| `⌘F` / `⌘G` / `⇧⌘G` | Native Find Bar: search, next match, previous match (`Esc` to close) |
 | `⇧⌘Space` | Toggle optional Floating Quick Window (`Esc` to hide; configurable in Settings) |
 | `⌘⌥I` | Focus the ChatGPT prompt composer |
 | `⇧⌘N` | Open an Incognito window (no local drafts or download history persisted) |
