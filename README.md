@@ -56,7 +56,7 @@ Browser tabs bury active ChatGPT sessions under dozens of unrelated tabs, mix co
 | **Desktop Workflow** | **Apple Notes bridge (`⌘⌥N`)**, **Question Rail**, **Background Alerts**, **Quick Window**, **Native Find (`⌘F`)** | Manual copy-paste and constant tab-switching | No Apple Notes context bridge or question rail |
 | **Downloads & Draft Safety** | **Download Center** + instant right-click image menu (proxy/Fake-IP friendly) + local draft recovery | Standard browser; page reload drops unsent text | `blob:`/`data:` downloads often break in WebViews |
 
-**v0.2.13** ships the Native Find Bar (`⌘F`), macOS 15+ Secure Enclave-backed protected spaces, private `0600` draft files excluded from temporary chats, and a macOS 15 tooltip compatibility fix. It also includes the ~2 MB native shell, Apple Notes bridge, Quick Window, Question Rail, Download Center, multi-space isolation (macOS 14+), and Background Alerts.
+**v0.2.14** ships the Native Find Bar (`⌘F`), macOS 15+ Secure Enclave-backed protected spaces, private `0600` draft files excluded from temporary chats, and a macOS 15 tooltip compatibility fix. It also includes the ~2 MB native shell, Apple Notes bridge, Quick Window, Question Rail, Download Center, multi-space isolation (macOS 14+), and Background Alerts.
 
 **When NOT to use this:**
 - You need an **Intel Mac (`x86_64`)** or a **ready-to-install Windows/Linux binary** today (published DMGs are Apple Silicon `arm64` macOS only; Windows/Linux Tauri builds are unverified).
@@ -71,7 +71,7 @@ Browser tabs bury active ChatGPT sessions under dozens of unrelated tabs, mix co
 2. **Pull context in and save files out at native macOS speed.**
    Press **`⌘⌥N`** to inject your currently selected **Apple Note** (title and full body, wrapped as clearly delimited reference context, never auto-sent). Grab generated files and images through the built-in **Download Center** (open, reveal in Finder, cancel, retry) and zero-delay right-click image actions that work reliably behind Clash/Mihomo Fake-IP and system proxies.
 3. **Keep sessions private, isolated, and fully auditable.**
-   Isolates ChatGPT cookies from Safari and Chrome in dedicated `WKWebsiteDataStore` spaces, pre-sets OpenAI's official consent preference to reject non-essential cookies, and connects directly to `chatgpt.com` with **zero analytics or relay servers**. In `v0.2.13`, unsent drafts are stored privately in `0600` Application Support files (never in temporary chat or incognito), macOS 15+ adds Secure Enclave-backed protected spaces, and tooltip shells stay transparent around the send action on macOS 15.
+   Isolates ChatGPT cookies from Safari and Chrome in dedicated `WKWebsiteDataStore` spaces, pre-sets OpenAI's official consent preference to reject non-essential cookies, and connects directly to `chatgpt.com` with **zero analytics or relay servers**. In `v0.2.14`, unsent drafts are stored privately in `0600` Application Support files (never in temporary chat or incognito), macOS 15+ adds Secure Enclave-backed protected spaces, and tooltip shells stay transparent around the send action on macOS 15.
 
 ---
 
@@ -119,7 +119,7 @@ INSTALLED_APP=/Applications/ChatGPT Swift.app
 
 | Edition | Stack | Best For | Current Packaging Status |
 |---|---|---|---|
-| **[`swift/`](./swift/README.md)** *(Recommended)* | Swift + AppKit + WKWebView | Daily Apple Silicon macOS 12+ driver (~2.0 MB) | Pre-built DMG (`v0.2.13`) + source build |
+| **[`swift/`](./swift/README.md)** *(Recommended)* | Swift + AppKit + WKWebView | Daily Apple Silicon macOS 12+ driver (~2.0 MB) | Pre-built DMG (`v0.2.14`) + source build |
 | **[`tauri/`](./tauri/README.md)** | Rust + Tauri v2 | Rust desktop alternative (macOS 14+ packaged; Win/Linux experimental) | Pre-built macOS `arm64` DMG ([`chatgpt-rust-v0.2.2`](https://github.com/GravityPoet/chatgpt-web-desktop/releases/tag/chatgpt-rust-v0.2.2), ~4.5 MB) |
 | **[`cloak/`](./cloak/README.md)** | Rust + CloakBrowser Chromium | Isolated multi-account launcher with per-account seeds, GeoIP timezone & proxies | Source & local macOS launcher (`UNLICENSED` in Cargo manifest) |
 

@@ -2323,6 +2323,13 @@ let popoverChromeFixScript = #"""
   const nativePopover = CSS.supports('selector(:popover-open)');
   const open = el => el.isConnected && (el.classList.contains(':popover-open') || (nativePopover && el.matches(':popover-open')));
   const rectSummary = r => r ? {x:r.x,y:r.y,w:r.width,h:r.height} : null;
+  const inlineStyleValue = (el, property) => {
+    const direct = el.style.getPropertyValue(property).trim();
+    if (direct) return direct;
+    const raw = el.getAttribute('style') || '';
+    const match = raw.match(new RegExp('(?:^|;)\\s*' + property + '\\s*:\\s*([^;]+)', 'i'));
+    return match ? match[1].trim() : '';
+  };
   const selectedRect = () => {
     const s = getSelection();
     if (!s || s.isCollapsed || !s.rangeCount) return null;
@@ -2333,11 +2340,16 @@ let popoverChromeFixScript = #"""
     return r.width || r.height ? r : null;
   };
   const tooltipAnchor = el => {
-    const name = el.style.getPropertyValue('position-anchor').trim();
+    const name = inlineStyleValue(el, 'position-anchor');
     if (name) {
       const candidates = [...document.querySelectorAll('[style*="anchor-name"]'),
         ...el.parentElement.querySelectorAll('button,a,[tabindex]')];
-      const anchor = candidates.find(x => x !== el && getComputedStyle(x).getPropertyValue('anchor-name').split(/[,\s]+/).includes(name));
+      const anchor = candidates.find(x => {
+        if (x === el) return false;
+        const declared = inlineStyleValue(x, 'anchor-name');
+        const computed = getComputedStyle(x).getPropertyValue('anchor-name').trim();
+        return [declared, computed].some(value => value.split(/[,\s]+/).includes(name));
+      });
       if (anchor) return anchor.getBoundingClientRect();
     }
     const trigger = el.id && document.querySelector('[aria-describedby~="'+CSS.escape(el.id)+'"]');
