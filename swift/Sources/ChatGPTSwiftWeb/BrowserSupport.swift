@@ -2304,7 +2304,7 @@ let popoverChromeFixScript = #"""
   const style = document.createElement('style');
   style.id = 'chatgpt-swift-popover-chrome';
   style.textContent = `
-    [data-swift-popover-polyfill-shell] {
+    [data-swift-popover-polyfill-shell], [data-swift-popover-positioned="tooltip"] {
       border: 0 !important; padding: 0 !important;
       background: transparent !important; box-shadow: none !important;
     }
